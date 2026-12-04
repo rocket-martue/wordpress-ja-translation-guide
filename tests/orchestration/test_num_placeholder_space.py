@@ -41,6 +41,12 @@ check("[数値判定] name / file name / theme name は数値にしない",
       and numeric_placeholders("%s (not in the active theme)", "%s: page template file name.") == []
       and numeric_placeholders("%1$s = %2$s", "%1$s = week id (YYYY-WW), %2$s = week starting YYYY-MM-DD") == [],
       "name 系が数値扱いになっている")
+check("[数値判定] version number は名前の一部の数字なので数値扱いにしない(notation-rules 1-9 の補足)",
+      numeric_placeholders("Requires PHP %s or later.", "%s: PHP version number") == []
+      and numeric_placeholders("%1$s requires WordPress %2$s.", "1: plugin name, 2: WordPress version number") == []
+      and numeric_placeholders("%s versions", "%s: number of versions") == ["%s"]
+      and numeric_placeholders("%s downloads", "%s: number of downloads for this version") == ["%s"],
+      "version number が数値扱いになっている / version に触れただけの件数が外れている")
 check("[数値判定] translators が無ければ判定しない",
       numeric_placeholders("%s items", "") == [], repr(numeric_placeholders("%s items", "")))
 check("[数値判定] 言及が無くても %s が 1 個だけなら translators 全体で判定する",
@@ -69,6 +75,9 @@ check("[スペース] date の %2$s の前後スペースは咎めず、number �
       num_space_reason("%1$s attempts blocked since %2$s.", "%2$s 以降、%1$s回の試行をブロックしました。", TR_ATTEMPTS) is None
       and (num_space_reason("%1$s attempts blocked since %2$s.", "%2$s 以降、%1$s 回の試行をブロックしました。", TR_ATTEMPTS) or "").startswith("PH_NUM_SPACE"),
       "date / number の区別が崩れている")
+check("[スペース] バージョン番号の %s(`PHP %s 以降`)は通る",
+      num_space_reason("Requires PHP %s or later.", "PHP %s 以降が必要です。", "%s: PHP version number") is None,
+      repr(num_space_reason("Requires PHP %s or later.", "PHP %s 以降が必要です。", "%s: PHP version number")))
 check("[スペース] 文字列の %s(`%s を削除` の形)は通る",
       num_space_reason("Delete %s", "%s を削除", "%s: name of the item.") is None,
       repr(num_space_reason("Delete %s", "%s を削除", "%s: name of the item.")))

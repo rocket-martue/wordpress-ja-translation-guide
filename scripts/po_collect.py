@@ -303,7 +303,17 @@ TR_MENTION_RE = re.compile(r"%(?:(\d+)\$)?s|(?:^|(?<=[,;、/]))\s*(\d+)\s*[:=)]"
 # 「数値が入る」と読む語。size / total / amount は単位や通貨付きの半角トークンになりうるので入れない
 NUMERIC_WORD_RE = re.compile(
     r"\b(?:numbers?|counts?|how many|quantity|numeric|integer|digits?)\b|件数|個数|数値|人数|回数|枚数|数量", re.I)
+# バージョン番号は数量ではなく名前の一部の数字(notation-rules.md 1-9 の補足)。`PHP %s 以降` のように
+# 全角文字との間に半角スペースを入れるのが正しいので、`version number` を数値扱いにしない。
+# 外すのは `version number` という言い方そのものだけ。version に触れているだけの件数
+# (`number of versions` / `number of downloads for this version`)は数量のまま
+NAME_NUMBER_RE = re.compile(r"\bversion numbers?\b|バージョン番号", re.I)
 JA_CHAR_RE = re.compile(r"[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+
+
+def _is_numeric_desc(desc: str) -> bool:
+    """translators の説明が「数量が入る」と読めるか(バージョン番号は除く)。"""
+    return bool(NUMERIC_WORD_RE.search(NAME_NUMBER_RE.sub("", desc)))
 
 
 def numeric_placeholders(msgid: str, translators: str) -> list[str]:
@@ -340,9 +350,9 @@ def numeric_placeholders(msgid: str, translators: str) -> list[str]:
             else:
                 j += 1
                 num = j
-            if NUMERIC_WORD_RE.search(seg):
+            if _is_numeric_desc(seg):
                 numeric.add(num)
-    elif len(labeled) == 1 and NUMERIC_WORD_RE.search(translators):
+    elif len(labeled) == 1 and _is_numeric_desc(translators):
         numeric.add(labeled[0][0])
     return [tok for num, tok in labeled if num in numeric]
 

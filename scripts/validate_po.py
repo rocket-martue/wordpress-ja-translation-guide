@@ -20,6 +20,8 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
                    (WARN しかなくても 1 で終わる)
     --ignore RULE  指定したルールを表示・件数サマリー・終了コードのすべてから
                    除外する。「このルールは方針として受け入れ済み」の宣言に使う
+                   (NUM_SPACING_TOKEN は以前の版と指摘の向きが逆になった。以前の
+                    版に合わせて --ignore していた場合は外すこと)
 
 終了コード:
     0 = 違反なし
@@ -32,11 +34,11 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
   FULLWIDTH_DIGIT       全角数字 [WARN]
   FULLWIDTH_ALPHA       全角英字 [WARN]
   FULLWIDTH_PUNCT       全角感嘆符・疑問符 (！？) [WARN]
-  NUM_SPACING           数字・数値プレースホルダー(%d等)直後の不要なスペース [WARN]
+  NUM_SPACING           数量の数字・数値プレースホルダー(%d等)直後の不要なスペース [WARN]
                         (文字列プレースホルダー %s は対象外。公式例では前後にスペースを入れる)
-  NUM_SPACING_TOKEN     バージョン番号・識別子トークン直後のスペース [WARN]
-                        (例: 「PHP 8.1 以上」「ISO8601 の日時」。公式に規定がない
-                         係争点なので NUM_SPACING と分けて報告する)
+  NUM_SPACING_TOKEN     名前の一部になっている数字の直後に必要な半角スペースがない [WARN]
+                        (例: 「PHP 8.3以降」→「PHP 8.3 以降」、「GPLv2のライセンス」→
+                         「GPLv2 のライセンス」。公式スタイルガイド 1-9 の補足)
   ALPHA_SPACING         半角英字と全角文字の間に必要な半角スペースがない [WARN]
                         (例: 「担当者のFacebook」→「担当者の Facebook」)
   PUNCT_SPACING         日本語直後の ! / ? にスペースがない [WARN]
@@ -478,6 +480,10 @@ _JA = r'[぀-ゟ゠-ヿ一-鿿㐀-䶿]'
 # 前後にスペースを入れる(1-4)ため、スペースの有無を機械判定できない
 _PH_SPACE_RE = re.compile(r'(%(?:\d+\$)?[-+ 0]*\d*(?:\.\d+)?[difu])[ \t]+(?=' + _JA + r')')
 _NUM_SPACE_RE = re.compile(r'(\d)[ \t]+(?=' + _JA + r')')
+# 半角数字に全角文字が直接続いているパターン(名前の一部の数字のスペース漏れ用)。
+# _JA は全角中点「・」を含むが、全角約物の前後にはスペースを入れない(1-4 の例外)
+# ので、`UTF-8・UTF-16` を拾わないよう中点を除く
+_NUM_NOSPACE_RE = re.compile(r'(\d)(?=(?!・)' + _JA + r')')
 
 # 数字を含む「半角トークン」を構成する文字。バージョン番号 (8.1 / 2.5.0)、
 # 規格名 (ISO8601 / IPv4 / UTC+0)、識別子・プロパティ参照 (run_updates_v1 /
@@ -485,44 +491,66 @@ _NUM_SPACE_RE = re.compile(r'(\d)[ \t]+(?=' + _JA + r')')
 _TOKEN_CHAR_RE = re.compile(r'[A-Za-z0-9_.+-]')
 
 
+def _token_start(s: str, digit_index: int) -> int:
+    """s[digit_index] の数字を含む半角トークンの開始位置を返す。"""
+    start = digit_index
+    while start > 0 and _TOKEN_CHAR_RE.match(s[start - 1]):
+        start -= 1
+    return start
+
+
 def _is_token_digit(s: str, digit_index: int) -> bool:
     """
-    s[digit_index] の数字が、数量ではなく半角トークンの一部とみなせるか。
+    s[digit_index] の数字が、数量ではなく名前(半角トークン)の一部とみなせるか。
 
-    1-9「半角数字の前後には半角スペースを入れない」が対象にしているのは数量・
-    数値(`1件のコメント`)であり、`PHP 8.1 以上` `ISO8601 の日時` のように数字が
-    バージョン番号・規格名・識別子の一部になっている場合の扱いは公式スタイル
-    ガイドに規定がない(notation-rules.md 1-9 の補足を参照)。そこで後者を
-    NUM_SPACING_TOKEN として切り分け、仕分けできるようにする。
+    公式スタイルガイド 1-9「半角数字の前後には半角スペースを入れない」が対象に
+    しているのは数量・数値(`1件のコメント`)。1-9 の補足は、バージョン番号や
+    製品名・規格名など**名前の一部になっている数字**を 1-4 と同じ扱いとし、
+    全角文字との間に半角スペースを入れる(`PHP 8.3 以降` `GPLv2 のライセンス`)。
+    この関数は後者を機械的に拾える範囲で判定する。
 
     判定は数字の直前だけを見る:
 
     1. 数字を含むトークンに ASCII 英字が含まれる
-       → ISO8601 / IPv4 / UTC+0 / G2 / v1 / run_updates_v1 / errors.length
-    2. トークンが純粋な数字列で、直前が「半角スペース + 半角英字」
-       → PHP 8.1 / MainWP 5.0 / LibreSSL 2.5.0 / MainWP 101
+       → GPLv2 / ISO8601 / IPv6 / UTF-8 / UTC+0 / v1 / run_updates_v1
+    2. トークンが英字を含まず、直前が「半角英字 + 半角スペース」
+       → PHP 8.3 / ISO 8601 / MainWP 5.0 / WordCamp Asia 2027
 
     割り切り:
 
-    - `バージョン 5 へ` のように全角語の直後に来る数字はどちらにも当たらず
-      NUM_SPACING のまま。公式 1-3 の例が `バージョン5.5` である以上、これは
-      真の違反として残すのが正しい
-    - `errors.length > 0 で` はトークンが `0` 単体なので NUM_SPACING のまま。
-      比較式までさかのぼると判定が過剰に複雑になるため踏み込まない
-    - 逆に `Google 5 件のエラー` のような真の違反が 2 に当たって
-      NUM_SPACING_TOKEN 側へ回ることはある。握りつぶすのではなく分類が
-      変わるだけなので、この取りこぼしは許容する
+    - `ベータ5` `バージョン5.5` のように全角語の直後に来る数字はどちらにも
+      当たらない。公式の正例に `WordPress 7.2 ベータ5` `バージョン5.5` が
+      あるので、スペース漏れとしては扱わない
+    - `Top 5件` のような「半角英字 + 数量」は 2 に当たり、スペース漏れ
+      (NUM_SPACING_TOKEN)として誤検出されうる。WARN であり、メッセージで
+      数量なら修正不要と伝える
+    - s にはプレースホルダー・HTML タグなどをマスクした文字列を渡すこと。
+      `%s 5件` の s や `</strong> 5件` の g を名前の英字と取り違えないため
     """
-    start = digit_index
-    while start > 0 and _TOKEN_CHAR_RE.match(s[start - 1]):
-        start -= 1
+    start = _token_start(s, digit_index)
 
     token = s[start:digit_index + 1]
     if any(_is_ascii_alpha(c) for c in token):
         return True
 
-    # 「半角英字 + 半角スペース + 数字」(PHP 8.1)。全角語の直後は対象外
+    # 「半角英字 + 半角スペース + 数字」(PHP 8.3)。全角語の直後は対象外
     return start >= 2 and s[start - 1] in ' \t' and _is_ascii_alpha(s[start - 2])
+
+
+def _is_dotted_number(s: str, digit_index: int) -> bool:
+    """
+    s[digit_index] の数字が `7.1` `2.5.0` のような小数点つきの数字の一部か。
+
+    公式の参考欄は、名前が省略されて数字だけ残ったバージョン番号も名前の
+    一部として扱う(`7.1 を起動` `PHP 7.4 から 8.4 まで`)。一方で 1-3 の例は
+    `バージョン5.5` と詰めている。全角語の直後の小数点つき数字は公式の文面
+    からどちらとも決められないので、スペースの有無を指摘しない。
+
+    割り切り: 数量の小数(`1.5 倍`)の不要なスペースも見逃す。逆に、英字も
+    小数点も無い名前由来の数字(`スタイルガイド 1-4 の規則` `バージョン 5 へ`)
+    は数量と区別できず NUM_SPACING が出る。どちらも人の判断に残す。
+    """
+    return '.' in s[_token_start(s, digit_index):digit_index + 1]
 
 
 def _spacing_violation(
@@ -545,11 +573,14 @@ def _spacing_violation(
 
 def check_number_spacing(entry: PoEntry, filepath: Path) -> list[Violation]:
     """
-    NUM_SPACING       数値プレースホルダー(%d等)・半角数字直後の不要なスペース。
-    NUM_SPACING_TOKEN バージョン番号・識別子トークン直後のスペース(公式に規定なし)。
+    NUM_SPACING       数値プレースホルダー(%d等)・数量の半角数字直後の不要なスペース。
+    NUM_SPACING_TOKEN 名前の一部になっている数字の直後のスペース漏れ(1-9 の補足)。
+
+    名前の一部の数字の後ろにスペースがある場合(`PHP 8.3 以降`)は正しい表記
+    なので何も報告しない。
 
     同一 msgstr からはルールIDごとに最大1件だけ報告する。1件目で打ち切ると
-    `ISO8601 の日時と バージョン 5 では` のような訳文で真の違反が隠れるため、
+    `PHP 8.3以降では 1 件のエラー` のような訳文で片方の違反が隠れるため、
     全マッチを走査したうえで重複排除する。
     """
     violations: list[Violation] = []
@@ -557,31 +588,42 @@ def check_number_spacing(entry: PoEntry, filepath: Path) -> list[Violation]:
     for msgstr in _all_msgstrs(entry):
         reported: set[str] = set()
 
-        m = _PH_SPACE_RE.search(msgstr)
-        if m:
-            reported.add("NUM_SPACING")
-            violations.append(_spacing_violation(
-                entry, filepath, msgstr, "NUM_SPACING", m.start(), m.end(),
-                "数値プレースホルダー直後のスペースは不要です",
-            ))
-
-        for m in _NUM_SPACE_RE.finditer(msgstr):
-            if _is_token_digit(msgstr, m.start(1)):
-                rule_id = "NUM_SPACING_TOKEN"
-                message = (
-                    "バージョン番号・識別子とみられるトークン直後のスペースです"
-                    " (公式に規定なし。プロジェクトの既存訳に合わせる。意図的なら修正不要)"
-                )
-            else:
-                rule_id = "NUM_SPACING"
-                message = "半角数字の直後にスペースは不要です"
-
+        def report(rule_id: str, start: int, end: int, message: str) -> None:
             if rule_id in reported:
-                continue
+                return
             reported.add(rule_id)
             violations.append(_spacing_violation(
-                entry, filepath, msgstr, rule_id, m.start(), m.end(), message,
+                entry, filepath, msgstr, rule_id, start, end, message,
             ))
+
+        m = _PH_SPACE_RE.search(msgstr)
+        if m:
+            report(
+                "NUM_SPACING", m.start(), m.end(),
+                "数値プレースホルダー直後のスペースは不要です",
+            )
+
+        # 数字の分類はマスク済みの文字列で行う(オフセットは msgstr と同じ)。
+        # プレースホルダー内の数字(%1$d)は上の _PH_SPACE_RE が受け持つ
+        masked = _mask_ignored(msgstr)
+
+        for m in _NUM_SPACE_RE.finditer(masked):
+            if _is_token_digit(masked, m.start(1)) or _is_dotted_number(masked, m.start(1)):
+                continue
+            report(
+                "NUM_SPACING", m.start(), m.end(),
+                "半角数字の直後にスペースは不要です"
+                " (数量の場合。名前の一部になっている数字なら修正不要。公式 1-9 の補足)",
+            )
+
+        for m in _NUM_NOSPACE_RE.finditer(masked):
+            if not _is_token_digit(masked, m.start(1)):
+                continue
+            report(
+                "NUM_SPACING_TOKEN", m.start(), m.end() + 1,
+                "名前の一部とみられる数字の直後に半角スペースが必要です"
+                " (公式 1-9 の補足。数量を表す数字なら修正不要)",
+            )
 
     return violations
 
@@ -646,7 +688,8 @@ def find_alpha_fw_boundaries(s: str) -> list[int]:
     オフセット)のリストを返す。fix_spacing.py と共有する公開関数
     (シグネチャを変えないこと)。
 
-    - 半角数字は対象外(1-9 の「数字の前後にスペースを入れない」が適用される)
+    - 半角数字は対象外(数量の数字は 1-9 で詰める。名前の一部の数字の
+      スペース漏れは check_number_spacing の NUM_SPACING_TOKEN が受け持つ)
     - HTMLタグ、HTMLエンティティ、プレースホルダー、エスケープシーケンスは対象外
     - 全角約物(「」『』。、・)は _FW_CHAR_RE に含めていないため自動的に対象外
     """
