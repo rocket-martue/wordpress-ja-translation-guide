@@ -120,7 +120,7 @@ ERROR が残った状態での Import は行わない。WARN は目視判断の�
 `--errors-only` と `--ignore` は用途が違う:
 
 - `--errors-only` … 表示だけを ERROR に絞る。**終了コードには影響しない**(WARN しか残っていなくても 1 で終わる)
-- `--ignore RULE` … 指定したルールを表示・件数サマリー・**終了コードのすべて**から除外する。目視で確認し終えて受け入れると決めたルールを黙らせ、残りの WARN に集中するために使う(例: `NUM_SPACING_TOKEN` が拾ったのが数量ばかりだった場合)。複数指定・カンマ区切り可
+- `--ignore RULE` … 指定したルールを表示・件数サマリー・**終了コードのすべて**から除外する。目視で確認し終えて受け入れると決めたルールを黙らせ、残りの WARN に集中するために使う(例: `NUM_SPACING_TOKEN` が拾ったのが数量ばかりだった場合)。`NUM_SPACING_TOKEN` は以前の版と指摘の向きが逆になった(以前: 名前の一部の数字の後ろのスペースを指摘。今: スペース漏れを指摘)。以前の版に合わせて `--ignore NUM_SPACING_TOKEN` を付けていた場合は外す。複数指定・カンマ区切り可
 
 末尾には合計に続けてルールID別の内訳が出るので、数千エントリー規模でも「どのルールが何件か」を先に把握してから仕分けに入れる。
 
@@ -191,7 +191,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/po_apply_loop.py 
 | チェック | 内容 | 根拠 |
 |---|---|---|
 | `PH_MISMATCH` | プレースホルダーの数・種類(`validate_po.py` と同じ判定。番号付きへの並べ替えは通る) | SKILL.md「プレースホルダー」 |
-| `PH_NUM_SPACE` | `translators:` コメントから数値に置き換わると分かる `%s` 系プレースホルダーと日本語の間の半角スペース(`%2$s件中 %1$s件` → `%2$s件中%1$s件`)。`validate_po.py` の `NUM_SPACING` は `%d` 系しか見ない | notation-rules.md 6-1 |
+| `PH_NUM_SPACE` | `translators:` コメントから数値に置き換わると分かる `%s` 系プレースホルダーと日本語の間の半角スペース(`%2$s件中 %1$s件` → `%2$s件中%1$s件`)。`validate_po.py` の `NUM_SPACING` は `%d` 系しか見ない。バージョン番号(`version number`)は名前の一部の数字なので対象外(`PHP %s 以降` は通る) | notation-rules.md 6-1 |
 | `FULLWIDTH` | 全角記号 `！？（）：；` | notation-rules.md 1-2 |
 | `TERMINAL` | 終端記号は原文にあるものだけを写す。原文の `.` は「。」、`!` `?` は半角のまま直前に半角スペース、`:` は半角のまま、原文に無ければ付けない | word-choice-rules.md 2-8、notation-rules.md 1-2 / 1-4 |
 | `HTML_TAG` | HTML タグの種類・数・入れ子(翻訳対象の属性 `title` `alt` などは除いて比較) | SKILL.md「翻訳しないもの」 |

@@ -20,6 +20,8 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
                    (WARN しかなくても 1 で終わる)
     --ignore RULE  指定したルールを表示・件数サマリー・終了コードのすべてから
                    除外する。「このルールは方針として受け入れ済み」の宣言に使う
+                   (NUM_SPACING_TOKEN は以前の版と指摘の向きが逆になった。以前の
+                    版に合わせて --ignore していた場合は外すこと)
 
 終了コード:
     0 = 違反なし
@@ -32,7 +34,7 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
   FULLWIDTH_DIGIT       全角数字 [WARN]
   FULLWIDTH_ALPHA       全角英字 [WARN]
   FULLWIDTH_PUNCT       全角感嘆符・疑問符 (！？) [WARN]
-  NUM_SPACING           数字・数値プレースホルダー(%d等)直後の不要なスペース [WARN]
+  NUM_SPACING           数量の数字・数値プレースホルダー(%d等)直後の不要なスペース [WARN]
                         (文字列プレースホルダー %s は対象外。公式例では前後にスペースを入れる)
   NUM_SPACING_TOKEN     名前の一部になっている数字の直後に必要な半角スペースがない [WARN]
                         (例: 「PHP 8.3以降」→「PHP 8.3 以降」、「GPLv2のライセンス」→
@@ -608,7 +610,8 @@ def check_number_spacing(entry: PoEntry, filepath: Path) -> list[Violation]:
                 continue
             report(
                 "NUM_SPACING", m.start(), m.end(),
-                "半角数字の直後にスペースは不要です",
+                "半角数字の直後にスペースは不要です"
+                " (数量の場合。名前の一部になっている数字なら修正不要。公式 1-9 の補足)",
             )
 
         for m in _NUM_NOSPACE_RE.finditer(masked):

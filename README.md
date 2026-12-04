@@ -152,9 +152,11 @@ python scripts/validate_po.py --errors-only path/to/ja.po
 | `ELLIPSIS` | WARN | 省略記号にピリオド3個を使っている(`読み込み中...` → `読み込み中…`。公式規定外の #ja-docs 合意) |
 | `WRITING_CONVENTION` | WARN | 「下さい」「全て」「既に」等の表記ゆれ |
 
-終了コードが `0` なら違反なし。`1` なら1件以上の違反あり(WARN も含む)。`--errors-only` は表示を ERROR に絞るだけで、終了コードは変わりません。CI 等に組み込む場合は、次の `--ignore` で方針が決まっているルールを除外してください。
+終了コードが `0` なら違反なし。`1` なら1件以上の違反あり(WARN も含む)。`--errors-only` は表示を ERROR に絞るだけで、終了コードは変わりません。CI 等に組み込む場合は、次の `--ignore` で、確認し終えて受け入れると決めたルールを除外してください。
 
 `--ignore RULE` を付けると、指定したルールを表示・件数・終了コードのすべてから除外します。目視で確認し終えて受け入れると決めたルールを抑制し、残りの WARN に集中したいときに使います(例: `NUM_SPACING_TOKEN` が拾ったのが数量ばかりだった場合)。
+
+`NUM_SPACING_TOKEN` は、公式スタイルガイド 1-9 の補足に合わせて指摘の向きが以前の版と逆になりました(以前: 名前の一部の数字の後ろのスペースを指摘。今: スペース漏れを指摘)。以前の版に合わせて `--ignore NUM_SPACING_TOKEN` を付けていた場合は外してください。
 
 ```bash
 python scripts/validate_po.py --ignore NUM_SPACING_TOKEN path/to/ja.po
