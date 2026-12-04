@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """validate_po.py のチェック判定と CLI オプションのテスト。
 
-対象: NUM_SPACING 系の分類と --ignore (Issue #18)、ELLIPSIS (Issue #16)。
+対象: NUM_SPACING 系の分類と --ignore (Issue #18, #43)、ELLIPSIS (Issue #16)。
 
 追加依存なし(標準ライブラリの unittest / subprocess のみ)。
 
@@ -39,10 +39,44 @@ def rule_ids(msgstr: str) -> list[str]:
 
 
 class NumberSpacingClassificationTest(unittest.TestCase):
-    """バージョン番号・識別子トークンを NUM_SPACING_TOKEN に切り分ける (Issue #18)。"""
+    """名前の一部になっている数字と数量の数字を切り分ける (Issue #18, #43)。
 
-    def test_token_digits(self):
-        """半角トークンの一部の数字は NUM_SPACING_TOKEN。"""
+    公式スタイルガイド 1-9 の補足: バージョン番号・製品名・規格名など名前の
+    一部になっている数字は、全角文字との間に半角スペースを入れる。
+    スペースありは指摘せず、スペース漏れを NUM_SPACING_TOKEN で指摘する。
+    """
+
+    def test_official_examples_are_clean(self):
+        """公式スタイルガイドが「正」としている表記は指摘しない。"""
+        cases = [
+            # 1-9 本則
+            "1件のコメント。",
+            "33件のエラー。",
+            "%d件の投稿、%d個の文字列",
+            # 1-9 の補足
+            "WordPress 7.2 ベータ5",
+            "PHP 8.3 以降",
+            "GPLv2 のライセンス",
+            # 参考: 1-9について
+            "WordPress 7.1.2 リリース",
+            "7.1 を起動",
+            "PHP 7.4 から 8.4 まで互換性があります。",
+            "ISO 8601 形式",
+            "IPv6 アドレス",
+            "UTF-8 を使用",
+            "WordCamp Asia 2027 の参加登録",
+            # 1-3
+            "バージョン5.5",
+        ]
+        # 「スタイルガイド 1-4 の規則」も公式の正例だが、英字も小数点も無い
+        # ので数量と機械的に区別できず NUM_SPACING が出る(既知の割り切り。
+        # _is_token_digit の docstring を参照)。ここでは固定しない
+        for msgstr in cases:
+            with self.subTest(msgstr=msgstr):
+                self.assertEqual(rule_ids(msgstr), [])
+
+    def test_space_after_token_digit_is_clean(self):
+        """名前の一部の数字の後ろのスペースは指摘しない(以前は WARN だった)。"""
         cases = [
             "PHP 8.1 以上を必要とします。",       # 直前が半角英字 + スペース
             "PHP 8.0 より前のバージョン",
@@ -60,56 +94,87 @@ class NumberSpacingClassificationTest(unittest.TestCase):
         ]
         for msgstr in cases:
             with self.subTest(msgstr=msgstr):
+                self.assertEqual(rule_ids(msgstr), [])
+
+    def test_missing_space_after_token_digit(self):
+        """名前の一部の数字に全角文字が直接続いたら NUM_SPACING_TOKEN。"""
+        cases = [
+            "PHP 8.3以降",                         # 公式の正例からスペースを抜いた形
+            "GPLv2のライセンス",
+            "IPv6アドレス",
+            "UTF-8を使用",
+            "ISO 8601形式",
+            "WordCamp Asia 2027の参加登録",
+            "PHP 8.1以上が必要です。",
+            "run_updates_v1を使用して",
+        ]
+        for msgstr in cases:
+            with self.subTest(msgstr=msgstr):
                 self.assertEqual(rule_ids(msgstr), ["NUM_SPACING_TOKEN"])
 
     def test_quantity_digits_stay_num_spacing(self):
-        """数量・全角語直後の数字は NUM_SPACING のまま(退行検知)。"""
+        """数量の数字の後ろのスペースは NUM_SPACING のまま(退行検知)。"""
         cases = [
             "1 件のコメント。",
             "合計 33 件のエラー。",
-            "バージョン 5 へのアップグレード",     # 公式 1-3 の例は「バージョン5.5」
-            "バージョン 6.1 には接続処理",
-            "LibreSSL をバージョン 2.5.0 以上に更新",
+            "バージョン 5 へのアップグレード",     # 英字も小数点も無いので数量扱い
             "errors.length > 0 で確認して",        # トークンは 0 単体
         ]
         for msgstr in cases:
             with self.subTest(msgstr=msgstr):
                 self.assertEqual(rule_ids(msgstr), ["NUM_SPACING"])
 
-    def test_numeric_placeholder_stays_num_spacing(self):
-        """数値プレースホルダー直後のスペースは従来どおり NUM_SPACING。"""
-        self.assertEqual(rule_ids("%d 件の投稿"), ["NUM_SPACING"])
-        self.assertEqual(rule_ids("%1$d 件の投稿"), ["NUM_SPACING"])
+    def test_version_number_after_fullwidth_word_is_not_judged(self):
+        """全角語の直後のバージョン番号は、詰めても空けても指摘しない。
 
-    def test_no_violation(self):
-        """規約どおりの訳文では何も出ない。"""
+        公式 1-3 の例は「バージョン5.5」(詰める)、参考欄の例は「7.1 を起動」
+        (空ける)で、公式の文面からどちらかに決められないため。
+        """
         cases = [
-            "1件のコメント。",
-            "%d件の投稿",
-            "PHP 8.1以上が必要です。",
-            "認証メールを %s へ送信しました。",     # %s は対象外 (notation-rules 6-1)
+            "バージョン5.5",
+            "バージョン5.5に更新",
+            "バージョン 6.1 には接続処理",
+            "LibreSSL をバージョン 2.5.0 以上に更新",
+            "ベータ5で修正",                       # 全角語の直後で詰める(公式: ベータ5)
         ]
         for msgstr in cases:
             with self.subTest(msgstr=msgstr):
                 self.assertEqual(rule_ids(msgstr), [])
 
+    def test_numeric_placeholder_stays_num_spacing(self):
+        """数値プレースホルダー直後のスペースは従来どおり NUM_SPACING。"""
+        self.assertEqual(rule_ids("%d 件の投稿"), ["NUM_SPACING"])
+        self.assertEqual(rule_ids("%1$d 件の投稿"), ["NUM_SPACING"])
+
+    def test_placeholder_and_tag_letters_are_not_token_letters(self):
+        """プレースホルダー・HTML タグの英字を「名前」の英字と取り違えない。"""
+        cases = [
+            ("%s 5件", []),                        # %s の s は名前ではない
+            ("<strong>注意</strong> 5件", []),
+            ("%s 5 件", ["NUM_SPACING"]),          # 数量のスペースは隠さない
+            ("認証メールを %s へ送信しました。", []),  # %s は対象外 (notation-rules 6-1)
+        ]
+        for msgstr, expected in cases:
+            with self.subTest(msgstr=msgstr):
+                self.assertEqual(rule_ids(msgstr), expected)
+
     def test_both_rules_in_one_msgstr(self):
         """1つの msgstr に両方あれば、それぞれ1件ずつ報告する。
 
-        先頭1件で打ち切ると、トークン由来の WARN の陰に真の違反が隠れる。
+        先頭1件で打ち切ると、片方の WARN の陰にもう片方が隠れる。
         """
-        ids = rule_ids("ISO8601 の日時は バージョン 5 では使えません")
+        ids = rule_ids("PHP 8.3以降では 1 件のエラーになります")
         self.assertEqual(sorted(ids), ["NUM_SPACING", "NUM_SPACING_TOKEN"])
 
     def test_same_rule_reported_once_per_msgstr(self):
         """同一ルールは msgstr ごとに1件までにまとめる。"""
         self.assertEqual(rule_ids("1 件と 2 件と 3 件"), ["NUM_SPACING"])
-        self.assertEqual(rule_ids("PHP 8.1 と PHP 8.2 の比較"), ["NUM_SPACING_TOKEN"])
+        self.assertEqual(rule_ids("PHP 8.1と PHP 8.2の比較"), ["NUM_SPACING_TOKEN"])
 
     def test_plural_msgstr_is_checked(self):
         """複数形の msgstr[N] も対象。"""
         entry = validate_po.PoEntry(
-            msgid="dummy", msgstr_plural=["ISO8601 の日時", "1 件のコメント"], line=1
+            msgid="dummy", msgstr_plural=["ISO8601の日時", "1 件のコメント"], line=1
         )
         ids = [v.rule_id for v in validate_po.check_number_spacing(entry, Path("dummy.po"))]
         self.assertEqual(sorted(ids), ["NUM_SPACING", "NUM_SPACING_TOKEN"])
@@ -189,7 +254,7 @@ msgstr ""
 
 #: t.php:1
 msgid "Requires PHP 8.1 or later."
-msgstr "PHP 8.1 以上を必要とします。"
+msgstr "PHP 8.1以上を必要とします。"
 
 #: t.php:2
 msgid "1 comment"
@@ -251,7 +316,7 @@ class ValidateCliTest(unittest.TestCase):
         """チェック関数が出すルールIDが KNOWN_RULE_IDS から漏れていない。"""
         emitted = set()
         for msgstr in (
-            "PHP 8.1 以上", "1 件のコメント", "ワードプレスの使い方", "全角０",
+            "PHP 8.1以上", "1 件のコメント", "ワードプレスの使い方", "全角０",
             "全角Ａ", "全角！", "担当者のFacebook", "ですか?", "下さい",
         ):
             entry = validate_po.PoEntry(msgid="WordPress", msgstr=msgstr, line=1)
