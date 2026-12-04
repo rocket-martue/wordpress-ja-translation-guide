@@ -305,14 +305,15 @@ NUMERIC_WORD_RE = re.compile(
     r"\b(?:numbers?|counts?|how many|quantity|numeric|integer|digits?)\b|件数|個数|数値|人数|回数|枚数|数量", re.I)
 # バージョン番号は数量ではなく名前の一部の数字(notation-rules.md 1-9 の補足)。`PHP %s 以降` のように
 # 全角文字との間に半角スペースを入れるのが正しいので、`version number` を数値扱いにしない。
-# 複数形(`number of versions`)は件数なので当てない
-NAME_NUMBER_RE = re.compile(r"\bversion\b|バージョン", re.I)
+# 外すのは `version number` という言い方そのものだけ。version に触れているだけの件数
+# (`number of versions` / `number of downloads for this version`)は数量のまま
+NAME_NUMBER_RE = re.compile(r"\bversion numbers?\b|バージョン番号", re.I)
 JA_CHAR_RE = re.compile(r"[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 
 
 def _is_numeric_desc(desc: str) -> bool:
     """translators の説明が「数量が入る」と読めるか(バージョン番号は除く)。"""
-    return bool(NUMERIC_WORD_RE.search(desc)) and not NAME_NUMBER_RE.search(desc)
+    return bool(NUMERIC_WORD_RE.search(NAME_NUMBER_RE.sub("", desc)))
 
 
 def numeric_placeholders(msgid: str, translators: str) -> list[str]:

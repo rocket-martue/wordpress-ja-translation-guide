@@ -136,6 +136,7 @@ class NumberSpacingClassificationTest(unittest.TestCase):
             "バージョン 6.1 には接続処理",
             "LibreSSL をバージョン 2.5.0 以上に更新",
             "ベータ5で修正",                       # 全角語の直後で詰める(公式: ベータ5)
+            "UTF-8・UTF-16 に対応",                # 全角中点の前後には入れない (1-4 の例外)
         ]
         for msgstr in cases:
             with self.subTest(msgstr=msgstr):

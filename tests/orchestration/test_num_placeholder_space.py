@@ -44,8 +44,9 @@ check("[数値判定] name / file name / theme name は数値にしない",
 check("[数値判定] version number は名前の一部の数字なので数値扱いにしない(notation-rules 1-9 の補足)",
       numeric_placeholders("Requires PHP %s or later.", "%s: PHP version number") == []
       and numeric_placeholders("%1$s requires WordPress %2$s.", "1: plugin name, 2: WordPress version number") == []
-      and numeric_placeholders("%s versions", "%s: number of versions") == ["%s"],
-      "version number が数値扱いになっている / number of versions が外れている")
+      and numeric_placeholders("%s versions", "%s: number of versions") == ["%s"]
+      and numeric_placeholders("%s downloads", "%s: number of downloads for this version") == ["%s"],
+      "version number が数値扱いになっている / version に触れただけの件数が外れている")
 check("[数値判定] translators が無ければ判定しない",
       numeric_placeholders("%s items", "") == [], repr(numeric_placeholders("%s items", "")))
 check("[数値判定] 言及が無くても %s が 1 個だけなら translators 全体で判定する",
