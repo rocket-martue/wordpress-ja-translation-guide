@@ -27,6 +27,7 @@ wordpress-ja-translation-guide/
 ├── scripts/
 │   ├── package_skill.py               .skill生成スクリプト(標準ライブラリのみ。.skillには同梱しない)
 │   ├── update_glossary.py             公式用語集を取得しglossary.mdを更新(.skillには同梱しない)
+│   ├── fetch_po.py                    translate.wordpress.org から .po と Project Glossary を取得(.skillに同梱)
 │   ├── apply_translations.py          翻訳結果を.poへ反映するランタイムツール(--blank で fuzzy 直し用の写しも作る。.skillに同梱)
 │   ├── validate_po.py                 .poの規約違反チェックツール(.skillに同梱)
 │   ├── fix_spacing.py                 半角英字と全角文字の間のスペースを機械挿入(.skillに同梱)
@@ -34,7 +35,7 @@ wordpress-ja-translation-guide/
 │   ├── po_collect.py                  分担パイプライン②: 下訳JSONの回収とドラフト段階の機械チェック(.skillに同梱)
 │   └── po_apply_loop.py               分担パイプライン③: --list → apply → validate の直列適用ループ(.skillに同梱)
 ├── tests/                             開発用(.skillには同梱しない)。python -m unittest discover -s tests
-│   ├── test_cli.py / test_validate_po.py / test_orchestration.py / test_plugin_manifest.py
+│   ├── test_cli.py / test_fetch_po.py / test_validate_po.py / test_orchestration.py / test_plugin_manifest.py
 │   └── orchestration/                 分担パイプラインの回帰テスト(自前ハーネス run_all.py + fixtures/)
 ├── assets/
 │   └── agents/

@@ -20,7 +20,7 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 - 公式用語集の全エントリー(取得日時点のスナップショット)の収録と、Consistency Toolへの参照
 - 用語選択に確信が持てない箇所は `[要確認]` として明示し、断定しない
 - `.po`形式での出力フォーマットを維持
-- **一括翻訳ワークフロー**: `scripts/apply_translations.py` によるバッチ書き込みと、`scripts/validate_po.py` による機械チェックを組み合わせた大量翻訳の手順。数百件規模を複数の訳者に分担するための `po_chunk.py` / `po_collect.py` / `po_apply_loop.py` も同梱
+- **一括翻訳ワークフロー**: `scripts/apply_translations.py` によるバッチ書き込みと、`scripts/validate_po.py` による機械チェックを組み合わせた大量翻訳の手順。数百件規模を複数の訳者に分担するための `po_chunk.py` / `po_collect.py` / `po_apply_loop.py` と、translate.wordpress.org から `.po` と用語集を取得する `fetch_po.py` も同梱
 
 詳細なルールと例は以下を参照してください:
 
@@ -34,6 +34,14 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 ## 使い方
 
 ### .po ファイルのダウンロード
+
+`scripts/fetch_po.py` を使うと、未翻訳・fuzzy・翻訳済みの `.po` と、プロジェクトの用語集(Project Glossary)を、画面を操作せずにまとめて取得できます(詳細は[後述](#po-と用語集の取得-fetch_popy))。Skill を使う場合は、「このプラグインの .po をダウンロードして」のように依頼します。
+
+```bash
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+```
+
+画面から手で落とす場合は、次の手順です。
 
 1. [translate.wordpress.org](https://translate.wordpress.org/) で翻訳対象のプロジェクトを開く
 2. 「Japanese」を選択
@@ -115,7 +123,7 @@ python scripts/package_skill.py -o dist
 ### スクリプトがやっていること
 
 - `SKILL.md` の存在と、frontmatter(`name` / `description`)が正しく書かれているかを検証
-- `.git` / `.github` / `dist` / `__pycache__` / `CLAUDE.md` / `package_skill.py` / `update_glossary.py` など配布に不要なファイルを除外しつつ、リポジトリ全体を `wordpress-ja-translation-guide/` フォルダごとzip化(`assets/` は同梱。`scripts/` 内の `apply_translations.py`・`validate_po.py`・`fix_spacing.py`・`po_chunk.py`・`po_collect.py`・`po_apply_loop.py` はSKILL.mdや references が参照するランタイムツールのため同梱。`tests/` は除外)
+- `.git` / `.github` / `dist` / `__pycache__` / `CLAUDE.md` / `package_skill.py` / `update_glossary.py` など配布に不要なファイルを除外しつつ、リポジトリ全体を `wordpress-ja-translation-guide/` フォルダごとzip化(`assets/` は同梱。`scripts/` 内の `apply_translations.py`・`validate_po.py`・`fix_spacing.py`・`po_chunk.py`・`po_collect.py`・`po_apply_loop.py`・`fetch_po.py` はSKILL.mdや references が参照するランタイムツールのため同梱。`tests/` は除外)
 
 ### 用語集の更新: update_glossary.py
 
@@ -127,6 +135,21 @@ python scripts/update_glossary.py --check  # 差分があれば終了コード1(
 ```
 
 用語集は不定期に更新されるため、リリース前に `--check` を実行して差分の有無を確認することを推奨します。リリースワークフローからは自動実行していません(タグを打った時点で外部サイトの内容が黙って配布物に混入するのを避けるためです)。
+
+### .po と用語集の取得: fetch_po.py
+
+translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。Python 3.10 以降で動きます。
+
+```bash
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python scripts/fetch_po.py wp-plugins/{slug}/stable --counts   # 件数だけを見る(何も書かない)
+```
+
+プロジェクトは、翻訳ページの URL の `projects/` に続く部分で指定します(`wp-themes/{slug}`、`meta/wordcamp`、`wp/dev` なども指定できます)。
+
+全部の取得と確認が済んでから、まとめて置き換えます(エントリーの並び順だけが違う `.po` は書き換えません)。git で元に戻せない変更がある(`unsaved`。git の管理外などでは、サイトに無い訳や用語集の行がある)、手元で訳した原文がサイトに残っている(`unimported`)、手元の用語集にだけある原語がある(`local-terms`)ときは、上書きせずに止まります。何が失われるかを確かめたうえで上書きするときは、`--force` に理由の名前を付けます(プロジェクト名より後ろに書きます)。
+
+終了コードは、`0` = 完了、`1` = 取得・確認・書き込みの失敗、`2` = 引数の間違い、`3` = 停止です。詳しくは [`references/contribution-workflow.md`](./references/contribution-workflow.md) の「1.8」を参照してください。
 
 ### 翻訳品質チェック: validate_po.py
 
