@@ -278,13 +278,16 @@ fuzzy の訳文は、単体では自然な日本語に見えることが多い�
 
 ```bash
 # UI と readme の .po、用語集を取得する
-python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+
+# waiting の .po も保存する(Import した訳がサイトに入ったかを見比べる)
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --waiting
 
 # 状態ごとの件数だけを見る(何も書かない。--dir は要らない)
 python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --counts
 
 # 止まった理由を承知で上書きする(--force は、プロジェクト名より後ろに書く)
-python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --dir path/to/folder --force unsaved
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --force unsaved
 ```
 
 `--dir` のフォルダは、ユーザーの指定や、その作業場所の置き方に合わせる(無ければ作る)。
@@ -307,17 +310,21 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 | `*-fuzzy.po` | fuzzy(直し方は「1.7」) |
 | `*-translated.po` | 翻訳済み(current) |
 | `*-glossary.csv` | Project Glossary。あるプロジェクトだけで、`-readme` では取らない |
+| `*-waiting.po` | 承認待ち(waiting)。`--waiting` を付けたときだけ |
 
 - 0 件の状態も、ヘッダーだけの `.po` として保存する
 - プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければもう片方から取り、どこから取ったかを出す。ファイル名はサイトが返したまま(dev から取れば `…-dev-ja-glossary.csv`)。テーマ・WordPress.org のサイト群・コアでは、指定したプロジェクトだけを見る。どこにも無いときは「用語集は無い」と出す
-- waiting / changesrequested の `.po` は保存しない。件数は `--counts` で見る
+- waiting の `.po` は、`--waiting` を付けたときだけ保存する。Import した訳がサイトに正しく入ったかを、手元と見比べるためのもの。取得と確認はほかの状態と同じで、件数のページで waiting を読めないときは失敗にする。0 件でもヘッダーだけの `.po` を保存し、`--counts` とは一緒に指定できない(終了コード 2)。`--waiting` なしで取り直すと、前に保存した `*-waiting.po` は古いまま残る
+- changesrequested の `.po` は取らない。件数は `--counts` で見る
+- `-translated.po` を更新するとき、同じ原文で手元とサイトの訳が違うものがあれば、「注意」で件数と例を出して続ける。手元で直して Import し忘れた場合と、ほかの人がサイトで直した場合の両方がありえる。git の管理下なら、上書き前の内容は git で見られる
+- 今回取った側と違う名前の用語集(stable / dev)が手元に残っているときも「注意」を出す(消さない)。`po_chunk.py` は同じフォルダの `*-glossary.csv` を全部読むので、用語集が 2 つあると古い訳語が下訳に混ざる
 - 全部の取得と確認が済んでから、まとめて置き換える。中身が変わらないファイル(改行コード、`.po` のエントリーの並び順、ヘッダーの日付・生成元だけの違いを含む)は書き換えない。サイトは取るたびにエントリーの順番が変わることがあるが、手元の順番は残る
 - `.po` ではない内容が返ったとき、状態の絞り込みが効いていないとき、サイトの件数との差が大きいときは、失敗にする。小さな差は「注意: 件数が合わない」と出して続けるので、結果と一緒にユーザーに伝える
 
 | 終了コード | 意味 |
 |---|---|
 | 0 | 完了 |
-| 1 | 取得・確認・書き込みの失敗。手元のファイルは変えない(書き込みの途中で失敗して戻せなかったときは、ファイル名が出る)。HTTP 429(アクセスが多すぎる)のときは、自動ではやり直さないので、少し時間をおいてから実行し直す |
+| 1 | 取得・確認・書き込みの失敗。手元のファイルは変えない(書き込みの途中で失敗して戻せなかったときは、ファイル名が出る)。HTTP 429(アクセスが多すぎる)のときだけ、待ってから同じ URL を 2 回までやり直す(待つ時間は応答の Retry-After の秒数、無ければ 30 秒。60 秒を超える指定なら待たない)。それでも断られたら、少し時間をおいてから実行し直す。ほかの失敗はやり直さない |
 | 2 | 引数の間違い |
 | 3 | 上書きすると困るものがあって停止。手元のファイルは変えない |
 
@@ -327,8 +334,9 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 
 | 理由 | 何が起きているか | 対応 |
 |---|---|---|
-| `unsaved` | 上書きするファイルが git で元に戻せない(未コミット・未追跡・ignore)。git の管理外などで確かめられないときは、手元の訳に、今回取った `.po` にも waiting にも無いものがあるか、手元の用語集 CSV に、サイトに同じ行が無いもの(訳や補足を直した行を含む)がある。このとき、手元の `-fuzzy.po` だけは、原文がサイトの翻訳済みにあるものを数えない(fuzzy を直して Import したあとは、古い訳がサイトに残らないため) | コミットしてから取り直すか、ユーザーに聞く。git の管理外なら、別のフォルダを `--dir` に指定すると手元が残る |
-| `unimported` | 手元の `-untranslated.po` / `-fuzzy.po` / `-fuzzy-blank.po` で訳した原文が、サイトでは未翻訳か fuzzy のまま(Import し忘れの疑い)。翻訳済みか waiting に同じ訳があるものは除いている | 件数と例を見せて、Import が済んでいるかを聞く。`-fuzzy.po` は、ほかの人がサイトの fuzzy を直しただけでも当たる。同じ原文に複数の waiting があって自分の訳が見えない場合も当たる |
+| `unsaved`(git で確かめられる場合) | 上書きするファイルが git で元に戻せない(未コミット・未追跡・ignore) | コミットしてから取り直すか、ユーザーに聞く |
+| `unsaved`(git の管理外などの場合) | 手元の訳に、今回取った `.po` にも waiting にも無いものがあるか、手元の用語集 CSV に、サイトに同じ行が無いもの(訳や補足を直した行を含む)がある。手元の `-fuzzy.po` だけは、原文がサイトの翻訳済みにあるものを数えない(fuzzy を直して Import したあとは、古い訳がサイトに残らないため) | ユーザーに聞く。別のフォルダを `--dir` に指定すると手元が残る |
+| `unimported` | 手元の `-untranslated.po` / `-fuzzy.po` / `-fuzzy-blank.po` で訳した原文が、サイトでは未翻訳か fuzzy のまま(Import し忘れの疑い)。翻訳済みか waiting に同じ訳があるものは除いている。サイトで却下された訳でも当たる(却下されると未翻訳に戻る) | 件数と例を見せて、Import が済んでいるかを聞く。もう一度 Import する前に、却下の理由を確かめる。`-fuzzy.po` は、ほかの人がサイトの fuzzy を直しただけでも当たる。同じ原文に複数の waiting があって自分の訳が見えない場合も当たる |
 | `local-terms` | 手元の用語集 CSV に、サイトに無い原語がある。訳や補足だけの違いは、この理由では止まらない。git で元に戻せる場所ではサイトの内容になり、git の管理外などでは `unsaved` として止まる | 一覧を見せて、残すかを聞く |
 
 **`--force` は、上書きで何が失われるかをユーザーに見せて、OK をもらってから使う。** 挙げた理由だけを通すので、ほかの理由が残っていれば止まる。取得や確認の失敗(終了コード 1)は、`--force` でも通らない。

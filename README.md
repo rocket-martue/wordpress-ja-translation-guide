@@ -38,7 +38,7 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 `scripts/fetch_po.py` を使うと、未翻訳・fuzzy・翻訳済みの `.po` と、プロジェクトの用語集(Project Glossary)を、画面を操作せずにまとめて取得できます(詳細は[後述](#po-と用語集の取得-fetch_popy))。Skill を使う場合は、「このプラグインの .po をダウンロードして」のように依頼します。
 
 ```bash
-python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
 ```
 
 画面から手で落とす場合は、次の手順です。
@@ -141,9 +141,12 @@ python scripts/update_glossary.py --check  # 差分があれば終了コード1(
 translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。Python 3.10 以降で動きます。プラグインの用語集は、指定した側(stable / dev)に無ければ、もう片方から取ります。
 
 ```bash
-python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+python scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --waiting   # waiting の .po も保存する
 python scripts/fetch_po.py wp-plugins/{slug}/stable --counts   # 件数だけを見る(何も書かない)
 ```
+
+`--waiting` を付けると、承認待ちの訳も `*-waiting.po` に保存します(Import した訳がサイトに入ったかを見比べる用。`--waiting` なしで取り直すと、前のファイルは古いまま残ります)。changesrequested は取りません。`-translated.po` の更新で同じ原文の訳が手元と違うときと、違う名前の用語集(stable / dev)が手元に残っているときは、「注意」を出して続けます。
 
 プロジェクトは、翻訳ページの URL の `projects/` に続く部分で指定します(`wp-themes/{slug}`、`meta/wordcamp`、`wp/dev` なども指定できます)。
 

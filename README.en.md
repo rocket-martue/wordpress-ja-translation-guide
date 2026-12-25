@@ -41,9 +41,12 @@ Detailed rules and examples are in `references/` (in Japanese):
 `scripts/fetch_po.py` (Python 3.10 or later) downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports. For plugins, if the glossary is not on the side you specified (stable or dev), it is taken from the other one.
 
 ```bash
-python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+python scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --waiting   # also save waiting strings
 python scripts/fetch_po.py wp-plugins/{slug}/stable --counts   # show the counts only, write nothing
 ```
+
+With `--waiting`, strings waiting for approval are also saved to `*-waiting.po`, so you can compare them with what you imported (fetching again without it leaves the old file as it is). Changes-requested strings are not downloaded. It prints a warning and continues when an updated `-translated.po` has a different translation from yours for the same original, or when a glossary with another name (stable / dev) is left in the folder.
 
 It exits with 3 and changes nothing when overwriting would lose something: changes that git cannot restore (`unsaved`; outside git, translations or glossary rows that are not on the site), strings you translated that are still untranslated or fuzzy on the site (`unimported`), or glossary terms that exist only in your copy (`local-terms`). After checking what would be lost, add `--force` followed by those names, after the project names. Other exit codes are 0 (done), 1 (download, check, or write failure), and 2 (wrong arguments).
 

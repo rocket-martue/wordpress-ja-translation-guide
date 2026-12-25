@@ -4,7 +4,8 @@
 ログインは使わない。Import(アップロード)はしない。
 
 使い方:
-    python /path/to/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+    python /path/to/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+    python /path/to/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --waiting
     python /path/to/fetch_po.py wp-plugins/{slug}/stable --counts
 
 プロジェクトは https://translate.wordpress.org/projects/ に続く部分で指定する
@@ -13,6 +14,14 @@
 保存するファイル(名前の前半はサイトが返したもの):
     *-untranslated.po / *-fuzzy.po / *-translated.po    状態ごとの .po
     *-glossary.csv                                      Project Glossary(あるプロジェクトだけ。-readme では取らない)
+    *-waiting.po                                        --waiting を付けたときだけ。Import した訳がサイトに
+                                                        入ったかを手元と見比べる用(changesrequested は取らない)
+
+--waiting なしで取り直すと、前に保存した *-waiting.po は古いまま残る。
+
+注意だけを出して続けるもの(終了コードは変わらず、何も消さない):
+    ・-translated.po を更新するとき、同じ原文で手元とサイトの訳が違う
+    ・今回取った側と違う名前の用語集(stable / dev)が手元に残っている
 
 プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければ
 もう片方から取る(ファイル名はサイトが返したもの)。
@@ -26,8 +35,11 @@
                  手元の用語集に、サイトに同じ行が無いものがあるとき
                  (手元の -fuzzy.po は、原文が翻訳済みにあるものを除く)
     unimported   Import し忘れの疑い(手元で訳した原文が、サイトでは未翻訳か fuzzy のまま。
-                 同じ訳が翻訳済みか waiting にあるものは除く)
+                 同じ訳が翻訳済みか waiting にあるものは除く。サイトで却下された訳でも当たる)
     local-terms  手元の用語集にだけある原語がある
+
+HTTP 429(アクセスが多すぎる)のときだけ、待ってから同じ URL を 2 回までやり直す。待つ時間は
+Retry-After の秒数、無ければ 30 秒。60 秒を超える指定なら待たずに失敗にする。
 
 終了コード:
     0 = 完了
@@ -69,6 +81,9 @@ USER_AGENT = (
 )
 WAIT_SECONDS = 1          # リクエストの間隔
 TIMEOUT_SECONDS = 120
+RETRY_LIMIT = 2              # 429 のときに、1 つの URL をやり直す回数
+RETRY_DEFAULT_SECONDS = 30   # Retry-After が無いときの待ち時間
+RETRY_AFTER_MAX = 60         # これより長く待てと言われたら、待たずに失敗にする
 GIT = "git"
 
 # サイト側の状態名 -> 翻訳ページの表示名
@@ -117,7 +132,7 @@ class Project:
     name: str
     po: dict[str, SiteFile]        # 状態名 -> ファイル
     glossary: SiteFile | None
-    waiting: set[Entry] | None = None  # 必要になったときだけ waiting_entries() が取る
+    waiting: SiteFile | None = None    # --waiting か、必要になったときだけ waiting_file() が取る
     shared_glossary: bool = False      # 用語集を、先に指定したプロジェクトの側で扱う
     counts: dict[str, int] | None = None  # 翻訳ページの件数
 
@@ -136,23 +151,47 @@ class Problem:
 # ---------------------------------------------------------------------------
 
 def fetch(url: str, allow_404: bool = False) -> tuple[bytes, str] | None:
-    """(本文, Content-Disposition のファイル名) を返す。allow_404 のときの 404 は None。"""
-    time.sleep(WAIT_SECONDS)
+    """(本文, Content-Disposition のファイル名) を返す。allow_404 のときの 404 は None。
+
+    429(アクセスが多すぎる)のときだけ、待ってから同じ URL を RETRY_LIMIT 回までやり直す。
+    """
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            body = response.read()
-            name = response.headers.get_filename() or ""
-    except urllib.error.HTTPError as error:
-        if allow_404 and error.code == 404:
-            return None
-        message = f"HTTP {error.code}: {url}"
-        if error.code == 429:
-            message += "\nアクセスが多すぎるため断られた。少し時間をおいてから実行し直す"
-        raise FetchError(message) from error
-    except (OSError, http.client.HTTPException, ValueError) as error:
-        raise FetchError(f"接続できないか、応答が途中で切れた ({error}): {url}") from error
-    return body, name
+    retries = 0
+    while True:
+        time.sleep(WAIT_SECONDS)
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+                return response.read(), response.headers.get_filename() or ""
+        except urllib.error.HTTPError as error:
+            if allow_404 and error.code == 404:
+                return None
+            message = f"HTTP {error.code}: {url}"
+            if error.code != 429:
+                raise FetchError(message) from error
+            seconds = retry_after(error.headers.get("Retry-After"))
+            if seconds > RETRY_AFTER_MAX:
+                raise FetchError(
+                    f"{message}\nアクセスが多すぎるため断られた。サイトは {seconds} 秒待つように指定している。"
+                    "少し時間をおいてから実行し直す") from error
+            if retries >= RETRY_LIMIT:
+                raise FetchError(
+                    f"{message}\nアクセスが多すぎるため断られた。少し時間をおいてから実行し直す") from error
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            raise FetchError(f"接続できないか、応答が途中で切れた ({error}): {url}") from error
+        retries += 1
+        print(f"アクセスが多すぎるため断られた。{seconds} 秒待ってやり直す", flush=True)
+        pause(seconds)
+
+
+def retry_after(value: str | None) -> int:
+    """Retry-After の秒数。無い、または秒数の形でない(日付・負の値など)ときは既定値。"""
+    value = (value or "").strip()
+    return int(value) if re.fullmatch(r"[0-9]+", value) else RETRY_DEFAULT_SECONDS
+
+
+def pause(seconds: int) -> None:
+    """やり直す前の待ち(テストで差し替える)。"""
+    time.sleep(seconds)
 
 
 def page_url(project: str) -> str:
@@ -297,7 +336,9 @@ def find_glossary(project: str, glossaries: dict[str, SiteFile | None]) -> SiteF
     return None
 
 
-def download_project(project: str, glossaries: dict[str, SiteFile | None]) -> Project:
+def download_project(
+    project: str, glossaries: dict[str, SiteFile | None], save_waiting: bool = False
+) -> Project:
     counts = site_counts(project)
     print(f"{project}: {format_counts(counts)}")
     po: dict[str, SiteFile] = {}
@@ -323,7 +364,14 @@ def download_project(project: str, glossaries: dict[str, SiteFile | None]) -> Pr
 
     # readme では用語集を取らない
     glossary = None if project.endswith("-readme") else find_glossary(project, glossaries)
-    return Project(project, po, glossary, counts=counts)
+    result = Project(project, po, glossary, counts=counts)
+    if save_waiting:
+        if "waiting" not in counts:
+            raise FetchError(f"翻訳ページから {LABELS['waiting']} の件数を読めない: {project}")
+        file = waiting_file(result)
+        check_count(f"{project} waiting", file.count, counts["waiting"])
+        result.po["waiting"] = file
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -391,10 +439,10 @@ def git_restorable(path: Path) -> bool | None:
     return not status.strip()
 
 
-def waiting_entries(project: Project) -> set[Entry]:
-    """waiting の (原文, 訳)。どのファイルにも保存しない。1 プロジェクトで 1 回だけ取る。"""
+def waiting_file(project: Project) -> SiteFile:
+    """waiting の .po。1 プロジェクトで 1 回だけ取る。保存するのは --waiting のときだけ。"""
     if project.waiting is None:
-        exported = fetch_po(project.name, "waiting")[2]
+        name, body, exported = fetch_po(project.name, "waiting")
         entries = set(exported)
         # 翻訳済みが waiting にも同じ訳で並ぶのは、絞り込みが効いていないとき。
         # 別の訳が waiting にあるのは普通なので、原文だけでは比べない。
@@ -406,8 +454,13 @@ def waiting_entries(project: Project) -> set[Entry]:
             raise FetchError(
                 f"状態の絞り込みが効いていない(翻訳済み {len(current)} 件のうち "
                 f"{overlap} 件が同じ訳で waiting にもある): {project.name} waiting")
-        project.waiting = entries
+        project.waiting = SiteFile(f"{name[:-len('.po')]}-waiting.po", body, len(exported), exported)
     return project.waiting
+
+
+def waiting_entries(project: Project) -> set[Entry]:
+    """waiting の (原文, 訳)。"""
+    return set(waiting_file(project).entries)
 
 
 def glossary_rows(body: bytes) -> list[tuple[str, ...]]:
@@ -513,6 +566,9 @@ def check_unimported(project: Project, directory: Path, changed: list[Path]) -> 
         if path == fuzzy_path:
             message += "。ほかの人がサイトの fuzzy を直しただけでも当たる"
         message += "。同じ原文に複数の waiting があって自分の訳が見えない場合も当たる"
+        message += (
+            "。サイトで却下された訳でも当たる(却下されると未翻訳に戻る)。"
+            "もう一度 Import する前に、却下の理由を確かめる")
         problems.append(Problem("unimported", message))
     return problems
 
@@ -647,12 +703,64 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dir", type=Path, help="置き場所のフォルダ(--counts 以外では必須)")
     parser.add_argument("--counts", action="store_true", help="状態ごとの件数だけを出す。何も書かない")
     parser.add_argument(
+        "--waiting", action="store_true", help="waiting の .po も *-waiting.po として保存する")
+    parser.add_argument(
         "--force", nargs="+", action="extend", choices=FORCE_REASONS, default=[], metavar="REASON",
         help=f"挙げた理由({' / '.join(FORCE_REASONS)})は承知で上書きする。PROJECT より後ろに書く")
     return parser
 
 
-def save(projects: list[Project], directory: Path) -> None:
+def translated_difference_note(project: Project, directory: Path) -> str | None:
+    """-translated.po を更新するとき、同じ原文で手元と違う訳があれば知らせる。書き込む前に呼ぶ。"""
+    file = project.po["current"]
+    path = directory / file.name
+    if not path.exists() or is_same(path, file):
+        return None
+    site: dict[Key, set[tuple[str, ...]]] = {}
+    for key, strings in file.entries:
+        site.setdefault(key, set()).add(strings)
+    # waiting は、知らせのためには取りにいかない
+    waiting = waiting_entries(project) if project.waiting else set()
+    differ = [
+        key for key, strings in local_translations(path) or []
+        if key in site and strings not in site[key] and (key, strings) not in waiting
+    ]
+    if not differ:
+        return None
+    message = (
+        f"注意: 同じ原文で手元とサイトの訳が違うものが {len(differ)} 件あった: {path.name}"
+        f"(例: {example(differ[0])})。サイトの内容に置き換えた。手元で直して Import し忘れた場合と、"
+        "ほかの人がサイトで直した場合の両方がありえる")
+    if git_restorable(path):
+        message += "。上書き前の内容は git で見られる"
+    return message
+
+
+def stale_glossary_notes(directory: Path, glossaries: dict[str, SiteFile | None]) -> list[str]:
+    """今回取った側と違う名前の用語集(プラグインの stable / dev)が手元に残っていれば知らせる。"""
+    notes: list[str] = []
+    for source, file in glossaries.items():
+        other = other_side(source)
+        # 両方を取ったときは、どちらもサイトにある
+        if file is None or other is None or glossaries.get(other):
+            continue
+        name = re.sub(
+            r"-(stable|dev)-ja-glossary\.csv$",
+            lambda m: f"-{'dev' if m[1] == 'stable' else 'stable'}-ja-glossary.csv", file.name)
+        if name == file.name or not (directory / name).exists():
+            continue
+        head = f"注意: 手元の {name} は、今回取った {file.name} とは違う名前の用語集"
+        read_all = "po_chunk.py は同じフォルダの *-glossary.csv を全部読むので"
+        if other in glossaries:
+            notes.append(f"{head}で、サイトには無い。{read_all}、残しておくと古い訳語が下訳に混ざる")
+        else:
+            notes.append(
+                f"{head}。サイトにあるかは確かめていないので、古いかもしれない。"
+                f"{read_all}、古ければその訳語が下訳に混ざる")
+    return notes
+
+
+def save(projects: list[Project], directory: Path, glossaries: dict[str, SiteFile | None]) -> None:
     writes: list[tuple[Path, bytes]] = []
     report: list[str] = []
     notes: list[str] = []
@@ -666,6 +774,9 @@ def save(projects: list[Project], directory: Path) -> None:
                 writes.append((path, file.body))
             report.append(f"{state}\t{file.count} 件\t{file.name}")
 
+        note = translated_difference_note(project, directory)
+        if note:
+            notes.append(note)
         fuzzy = directory / project.po["fuzzy"].name
         blank = fuzzy.with_name(f"{fuzzy.stem}-blank.po")
         if blank.exists() and not is_same(fuzzy, project.po["fuzzy"]):
@@ -682,6 +793,8 @@ def save(projects: list[Project], directory: Path) -> None:
             for name in (f"{s}-glossary.csv" for s in stems):
                 if (directory / name).exists():
                     notes.append(f"注意: サイトに用語集が無い。手元の {name} は残している")
+
+    notes += stale_glossary_notes(directory, glossaries)
 
     if writes:
         write_files(directory, writes)
@@ -703,7 +816,7 @@ def run(args: argparse.Namespace, current: list[str]) -> int:
     glossaries: dict[str, SiteFile | None] = {}
     for name in names:
         current[:] = [name]
-        project = download_project(name, glossaries)
+        project = download_project(name, glossaries, args.waiting)
         # stable と dev が同じ用語集になるときは、先のプロジェクトの側だけで扱う
         if project.glossary and any(p.glossary is project.glossary for p in projects):
             project.glossary = None
@@ -728,7 +841,7 @@ def run(args: argparse.Namespace, current: list[str]) -> int:
             f"--force {' '.join(blocking)} を付けて実行し直す")
         return 3
 
-    save(projects, args.dir)
+    save(projects, args.dir, glossaries)
     return 0
 
 
@@ -739,6 +852,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.counts and args.waiting:
+        parser.error("--counts と --waiting は一緒に指定できません(件数は --counts だけで出ます)")
     if not args.counts and args.dir is None:
         parser.error("--dir を指定してください(件数だけを見るときは --counts)")
 

@@ -101,7 +101,7 @@ msgstr "訳文の文字列"
 translate.wordpress.org の `.po` と Project Glossary がまだ手元に無いとき(最新を取り直すときも)は、`scripts/fetch_po.py` で取得する。画面の操作もログインも要らない。取るだけで、Import はしない。場所と必要な Python は、下の `apply_translations.py` と同じ。
 
 ```bash
-python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
 ```
 
 - 未翻訳の件数を知りたいだけなら `--counts`(何も書かない)

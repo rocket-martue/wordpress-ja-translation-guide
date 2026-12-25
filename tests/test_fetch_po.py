@@ -119,6 +119,7 @@ class Response:
     body: bytes = b""
     filename: str | None = None
     truncated: bool = False
+    retry_after: str | None = None
 
 
 class FakeSite:
@@ -137,8 +138,11 @@ class FakeSite:
         else:
             kind = "glossary"
         self.requests.append((project, kind))
-        if (project, kind) in self.overrides:
-            return self.overrides[(project, kind)]
+        override = self.overrides.get((project, kind))
+        if isinstance(override, list):  # 順に返し、使い切ったら通常の応答
+            override = override.pop(0) if override else None
+        if override is not None:
+            return override
         data = self.projects.get(project)
         if data is None:
             return Response(404, b"<html>not found</html>")
@@ -166,6 +170,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(response.status)
         if response.filename is not None:
             self.send_header("Content-Disposition", f'attachment; filename="{response.filename}"')
+        if response.retry_after is not None:
+            self.send_header("Retry-After", response.retry_after)
         length = len(response.body) + (100 if response.truncated else 0)
         self.send_header("Content-Length", str(length))
         self.end_headers()
@@ -217,6 +223,12 @@ class FetchTestCase(unittest.TestCase):
             attr = mock.patch.object(fetch_po, name, value)
             attr.start()
             self.addCleanup(attr.stop)
+
+        # 429 のやり直しの待ちは、実際には待たずに秒数を記録する
+        self.waits: list[float] = []
+        waiter = mock.patch.object(fetch_po, "pause", self.waits.append)
+        waiter.start()
+        self.addCleanup(waiter.stop)
 
     # --- 実行と確認 ---
 
@@ -586,6 +598,8 @@ class UnimportedStopTest(FetchTestCase):
         out = self.check_stop(UNTRANSLATED)
         self.assertIn("1 件", out)
         self.assertIn("Save changes", out)
+        self.assertIn("却下", out)
+        self.assertIn("理由を確かめる", out)
 
     def test_fuzzy_not_imported(self):
         self.seed(FUZZY, entry("Old text", "新しい訳"))
@@ -953,15 +967,56 @@ class WaitingFilterTest(FetchTestCase):
 
 
 class TooManyRequestsTest(FetchTestCase):
-    def test_429_is_explained_and_not_retried(self):
+    def refuse(self, kind: str, *retry_after: str | None) -> None:
+        """kind の応答を、指定した回数だけ 429 にする。"""
+        self.site.overrides = {
+            (PROJECT, kind): [Response(429, b"slow down", retry_after=value) for value in retry_after]}
+        self.site.requests.clear()
+        self.waits.clear()
+
+    def test_retries_and_succeeds(self):
         for kind in ("counts", "fuzzy", "glossary"):
             with self.subTest(kind=kind):
-                self.site.overrides = {(PROJECT, kind): Response(429, b"slow down")}
-                self.site.requests.clear()
+                self.refuse(kind, None)
+                out = self.fetch_ok()
+                self.assertIn("アクセスが多すぎるため断られた。30 秒待ってやり直す", out)
+                self.assertEqual(self.waits, [30])
+                self.assertEqual(self.site.requests.count((PROJECT, kind)), 2)
+
+    def test_gives_up_after_two_retries(self):
+        for kind in ("counts", "fuzzy", "glossary"):
+            with self.subTest(kind=kind):
+                self.refuse(kind, None, None, None, None)
                 out = self.assert_untouched(1)
-                self.assertIn("アクセスが多すぎる", out)
+                self.assertIn("HTTP 429", out)
                 self.assertIn("時間をおいて", out)
-                self.assertEqual(self.site.requests.count((PROJECT, kind)), 1)
+                self.assertEqual(self.waits, [30, 30])
+                self.assertEqual(self.site.requests.count((PROJECT, kind)), 3)
+
+    def test_retry_after_seconds_are_used(self):
+        self.refuse("fuzzy", "5", "60")
+        self.fetch_ok()
+        self.assertEqual(self.waits, [5, 60])
+
+    def test_long_retry_after_is_not_waited(self):
+        self.refuse("fuzzy", "61")
+        out = self.assert_untouched(1)
+        self.assertIn("61 秒", out)
+        self.assertEqual(self.waits, [])
+        self.assertEqual(self.site.requests.count((PROJECT, "fuzzy")), 1)
+
+    def test_unusable_retry_after_means_default(self):
+        for value in ("Wed, 21 Oct 2026 07:28:00 GMT", "soon", "-5", "1.5", ""):
+            with self.subTest(value=value):
+                self.refuse("fuzzy", value)
+                self.fetch_ok()
+                self.assertEqual(self.waits, [30])
+
+    def test_other_errors_are_not_retried(self):
+        self.site.overrides[(PROJECT, "fuzzy")] = Response(500, b"error", retry_after="1")
+        self.assert_untouched(1)
+        self.assertEqual(self.waits, [])
+        self.assertEqual(self.site.requests.count((PROJECT, "fuzzy")), 1)
 
 
 DEV = "wp-plugins/sample/dev"
@@ -1121,6 +1176,203 @@ class FuzzyOverlapTest(FetchTestCase):
                 self.site.projects[PROJECT].counts = counts
                 out = self.assert_untouched(1)
                 self.assertIn("絞り込み", out)
+
+
+WAITING = f"{STEM}-waiting.po"
+
+
+class WaitingOptionTest(FetchTestCase):
+    """--waiting を付けたときだけ、waiting の .po も保存する。"""
+
+    def setUp(self):
+        super().setUp()
+        self.site.projects[PROJECT].waiting = [entry("Save changes", "変更を保存")]
+
+    def test_saves_waiting(self):
+        out = self.fetch_ok("--waiting")
+        self.assertEqual((self.dir / WAITING).read_bytes(), self.site.projects[PROJECT].po("waiting"))
+        self.assertIn(f"新規\t1 件\t{WAITING}", out)
+        self.assertEqual(self.site.requests.count((PROJECT, "waiting")), 1)
+
+    def test_not_saved_without_option(self):
+        self.fetch_ok()
+        self.assertFalse((self.dir / WAITING).exists())
+
+    def test_empty_waiting_is_saved(self):
+        self.site.projects[PROJECT].waiting = []
+        self.fetch_ok("--waiting")
+        self.assertEqual((self.dir / WAITING).read_bytes(), po())
+
+    def test_counts_is_an_argument_error(self):
+        code, out = self.run_main(PROJECT, "--counts", "--waiting")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.site.requests, [])
+
+    def test_waiting_count_unreadable(self):
+        links = "".join(f"<a>{label} ({n})</a>" for label, n in (
+            ("Untranslated", 2), ("Fuzzy", 1), ("Translated", 2)))
+        self.site.overrides[(PROJECT, "counts")] = Response(body=links.encode("utf-8"))
+        self.assertIn("Waiting の件数を読めない", self.assert_untouched(1, "--waiting"))
+
+    def test_waiting_checks(self):
+        data = self.site.projects[PROJECT]
+        for response in (
+            Response(500, b"error"),
+            Response(body=b"<html></html>", filename=f"{STEM}.po"),
+            Response(body=po(entry("Save changes")), filename=f"{STEM}.po"),
+            Response(body=po(*DEFAULT_CURRENT), filename=f"{STEM}.po"),  # 翻訳済みと重なる
+        ):
+            with self.subTest(body=response.body[-30:]):
+                self.site.overrides = {(PROJECT, "waiting"): response}
+                data.counts = {"waiting": 0}
+                self.assert_untouched(1, "--waiting")
+        self.site.overrides = {}
+        data.counts = {"waiting": 30}
+        self.assertIn("件数が合わない", self.assert_untouched(1, "--waiting"))
+
+    def test_small_count_gap_is_noted(self):
+        self.site.projects[PROJECT].counts = {"waiting": 3}
+        self.assertIn("注意: 件数が合わない", self.fetch_ok("--waiting"))
+
+    def test_fetched_once_with_suspects(self):
+        self.fetch_ok()
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+        self.site.requests.clear()
+        self.fetch_ok("--waiting")
+        self.assertEqual(self.site.requests.count((PROJECT, "waiting")), 1)
+
+    def test_order_only_difference_is_not_a_change(self):
+        data = self.site.projects[PROJECT]
+        data.waiting = [entry("Save changes", "変更を保存"), entry("Delete", "削除")]
+        self.fetch_ok("--waiting")
+        data.waiting = list(reversed(data.waiting))
+        self.assertNotIn("更新", self.fetch_ok("--waiting"))
+
+    def test_uncommitted_waiting_stops(self):
+        self.init_git()
+        self.fetch_ok("--waiting")
+        self.commit()
+        self.local(WAITING, po(entry("Delete", "手元のメモ")))
+        out = self.assert_untouched(3, "--waiting")
+        self.assertIn(WAITING, out)
+
+    def test_outside_git_local_only_translation_stops(self):
+        self.fetch_ok("--waiting")
+        self.local(WAITING, po(entry("Delete", "手元だけ")))
+        out = self.assert_untouched(3, "--waiting")
+        self.assertIn("[unsaved]", out)
+        self.assertIn(WAITING, out)
+
+    def test_waiting_file_is_not_an_unimported_target(self):
+        self.init_git()
+        self.fetch_ok("--waiting")
+        self.commit()
+        self.site.projects[PROJECT].waiting = []
+        out = self.fetch_ok("--waiting")
+        self.assertNotIn("unimported", out)
+
+    def test_restored_when_a_later_replace_fails(self):
+        self.init_git()
+        self.fetch_ok("--waiting")
+        self.commit()
+        self.change_site()
+        self.site.projects[PROJECT].waiting = [entry("Delete", "削除")]
+        real = os.replace
+        targets = []
+
+        def replace(source, target):
+            targets.append(Path(target).name)
+            if Path(target).name == GLOSSARY:
+                raise PermissionError("locked")
+            real(source, target)
+
+        with mock.patch.object(fetch_po.os, "replace", replace):
+            self.assert_untouched(1, "--waiting")
+        self.assertIn(WAITING, targets)
+
+
+class StaleGlossaryTest(FetchTestCase):
+    """今回取った側と違う名前の用語集が手元に残っていれば、知らせる。"""
+
+    def setUp(self):
+        super().setUp()
+        self.site.projects[DEV] = FakeProject()
+
+    def put(self, name: str) -> Path:
+        return self.local(name, glossary_csv(("old", "古い")))
+
+    def notes(self, out: str) -> list[str]:
+        return [line for line in out.splitlines() if "po_chunk.py" in line]
+
+    def test_other_side_is_gone_from_site(self):
+        self.site.projects[PROJECT].glossary = None
+        path = self.put(GLOSSARY)
+        out = self.fetch_ok()
+        [note] = self.notes(out)
+        self.assertIn(GLOSSARY, note)
+        self.assertIn("サイトには無い", note)
+        self.assertNotIn("かもしれない", note)
+        self.assertEqual(path.read_bytes(), glossary_csv(("old", "古い")))
+
+    def test_other_side_is_not_checked(self):
+        self.put(DEV_GLOSSARY)
+        out = self.fetch_ok()
+        [note] = self.notes(out)
+        self.assertIn(DEV_GLOSSARY, note)
+        self.assertIn("かもしれない", note)
+        self.assertNotIn((DEV, "glossary"), self.site.requests)
+
+    def test_both_fetched(self):
+        self.fetch_ok(projects=(PROJECT, DEV))
+        self.assertEqual(self.notes(self.fetch_ok(projects=(PROJECT, DEV))), [])
+
+    def test_shared_glossary_reports_once(self):
+        self.site.projects[PROJECT].glossary = None
+        self.put(GLOSSARY)
+        for projects in ((PROJECT, DEV), (DEV, PROJECT)):
+            with self.subTest(projects=projects):
+                out = self.fetch_ok(projects=projects)
+                self.assertEqual(len(self.notes(out)), 1, out)
+
+    def test_no_local_file(self):
+        self.assertEqual(self.notes(self.fetch_ok()), [])
+
+
+class TranslatedDifferenceTest(FetchTestCase):
+    """-translated.po を更新するとき、手元と違う訳を知らせる(止めない)。"""
+
+    def seed(self, *entries: str) -> None:
+        self.init_git()
+        self.fetch_ok()
+        self.local(TRANSLATED, po(*entries))
+        self.commit()
+
+    def note(self, out: str) -> list[str]:
+        return [line for line in out.splitlines() if line.startswith("注意") and "訳が違う" in line]
+
+    def test_different_translation_is_reported(self):
+        self.seed(entry("Cancel", "取り消し"), entry("Close", "閉じる"))
+        out = self.fetch_ok()
+        [note] = self.note(out)
+        for text in ("1 件", TRANSLATED, "Cancel", "Import し忘れ", "ほかの人", "git"):
+            self.assertIn(text, note)
+        self.assertEqual((self.dir / TRANSLATED).read_bytes(), po(*DEFAULT_CURRENT))
+        self.assertNotIn((PROJECT, "waiting"), self.site.requests)
+
+    def test_originals_on_one_side_only_are_not_counted(self):
+        self.seed(entry("Cancel", "キャンセル"), entry("Mine", "手元だけ"))
+        self.assertEqual(self.note(self.fetch_ok()), [])
+
+    def test_without_git_restore(self):
+        self.fetch_ok()
+        self.local(TRANSLATED, po(entry("Cancel", "取り消し")))
+        [note] = self.note(self.fetch_ok("--force", "unsaved"))
+        self.assertNotIn("git", note)
+
+    def test_translation_in_fetched_waiting_is_not_counted(self):
+        self.seed(entry("Cancel", "取り消し"), entry("Close", "閉じる"))
+        self.site.projects[PROJECT].waiting = [entry("Cancel", "取り消し")]
+        self.assertEqual(self.note(self.fetch_ok("--waiting")), [])
 
 
 class WriteTest(FetchTestCase):
