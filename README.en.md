@@ -38,7 +38,7 @@ Detailed rules and examples are in `references/` (in Japanese):
 
 ### Downloading a .po file
 
-`scripts/fetch_po.py` (Python 3.10 or later) downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports.
+`scripts/fetch_po.py` (Python 3.10 or later) downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports. For plugins, if the glossary is not on the side you specified (stable or dev), it is taken from the other one.
 
 ```bash
 python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder

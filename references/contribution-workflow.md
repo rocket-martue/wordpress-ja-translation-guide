@@ -221,7 +221,7 @@ NG は `rework.json` に落ちて `chunks/rework_NN.md`(前回の下訳と NG �
 
 ### 1.5. Project Glossary を最初に読む
 
-訳し始める前に、対象の `.po` と同じディレクトリに `*-glossary.csv`(そのプロジェクト専用の用語集。GlotPress からのエクスポート)があるか確かめ、あれば読む。無ければ「1.8」の方法で取得する(用語集の無いプロジェクトもある)。
+訳し始める前に、対象の `.po` と同じディレクトリに `*-glossary.csv`(そのプロジェクト専用の用語集。GlotPress からのエクスポート)があるか確かめ、あれば読む。無ければ「1.8」の方法で取得する(用語集の無いプロジェクトもある。プラグインは、開発版(dev)の名前の CSV になることがある)。
 
 - 一般語(`override` `dimensions` のような普通の英単語)は、**Project Glossary(CSV) → `references/glossary.md`** の順に引く
 - 既存訳が用語集と食い違うときは用語集に従う(既存訳は承認済みでも間違っていることがある)
@@ -309,6 +309,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 | `*-glossary.csv` | Project Glossary。あるプロジェクトだけで、`-readme` では取らない |
 
 - 0 件の状態も、ヘッダーだけの `.po` として保存する
+- プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければもう片方から取り、どこから取ったかを出す。ファイル名はサイトが返したまま(dev から取れば `…-dev-ja-glossary.csv`)。テーマ・WordPress.org のサイト群・コアでは、指定したプロジェクトだけを見る。どこにも無いときは「用語集は無い」と出す
 - waiting / changesrequested の `.po` は保存しない。件数は `--counts` で見る
 - 全部の取得と確認が済んでから、まとめて置き換える。中身が変わらないファイル(改行コード、`.po` のエントリーの並び順、ヘッダーの日付・生成元だけの違いを含む)は書き換えない。サイトは取るたびにエントリーの順番が変わることがあるが、手元の順番は残る
 - `.po` ではない内容が返ったとき、状態の絞り込みが効いていないとき、サイトの件数との差が大きいときは、失敗にする。小さな差は「注意: 件数が合わない」と出して続けるので、結果と一緒にユーザーに伝える
@@ -326,7 +327,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 
 | 理由 | 何が起きているか | 対応 |
 |---|---|---|
-| `unsaved` | 上書きするファイルが git で元に戻せない(未コミット・未追跡・ignore)。git の管理外などで確かめられないときは、手元の訳に、今回取った `.po` にも waiting にも無いものがあるか、手元の用語集 CSV に、サイトに同じ行が無いもの(訳や補足を直した行を含む)がある | コミットしてから取り直すか、ユーザーに聞く。git の管理外なら、別のフォルダを `--dir` に指定すると手元が残る |
+| `unsaved` | 上書きするファイルが git で元に戻せない(未コミット・未追跡・ignore)。git の管理外などで確かめられないときは、手元の訳に、今回取った `.po` にも waiting にも無いものがあるか、手元の用語集 CSV に、サイトに同じ行が無いもの(訳や補足を直した行を含む)がある。このとき、手元の `-fuzzy.po` だけは、原文がサイトの翻訳済みにあるものを数えない(fuzzy を直して Import したあとは、古い訳がサイトに残らないため) | コミットしてから取り直すか、ユーザーに聞く。git の管理外なら、別のフォルダを `--dir` に指定すると手元が残る |
 | `unimported` | 手元の `-untranslated.po` / `-fuzzy.po` / `-fuzzy-blank.po` で訳した原文が、サイトでは未翻訳か fuzzy のまま(Import し忘れの疑い)。waiting に同じ訳があるものは除いている | 件数と例を見せて、Import が済んでいるかを聞く。`-fuzzy.po` は、ほかの人がサイトの fuzzy を直しただけでも当たる。同じ原文に複数の waiting があって自分の訳が見えない場合も当たる |
 | `local-terms` | 手元の用語集 CSV に、サイトに無い原語がある。訳や補足だけの違いは、この理由では止まらない。git で元に戻せる場所ではサイトの内容になり、git の管理外などでは `unsaved` として止まる | 一覧を見せて、残すかを聞く |
 
@@ -343,7 +344,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 2. Untranslated / Fuzzy / Translated のいずれかで絞り込む
 3. ページ最下部の「all current」を「only matching the filter」に変えて「Export」をクリックする
 4. ファイル名に状態は付かないので、拡張子の前に `-untranslated` / `-fuzzy` / `-translated` を付けて保存する(「1.7」の `--blank` は `-fuzzy.po` で終わるものだけを受け付ける)
-5. 用語集は `https://translate.wordpress.org/projects/{project}/ja/default/glossary/-export/` を開いて落とす(無いプロジェクトは 404)。ファイル名は `-glossary.csv` で終わるままにする
+5. 用語集は `https://translate.wordpress.org/projects/{project}/ja/default/glossary/-export/` を開いて落とす(無いプロジェクトは 404。プラグインは、`{project}` の末尾を `stable` と `dev` の両方で試す)。ファイル名は `-glossary.csv` で終わるままにする
 
 ## 2. 自動化してよい範囲 / してはいけない範囲
 

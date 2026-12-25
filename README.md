@@ -138,7 +138,7 @@ python scripts/update_glossary.py --check  # 差分があれば終了コード1(
 
 ### .po と用語集の取得: fetch_po.py
 
-translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。Python 3.10 以降で動きます。
+translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。Python 3.10 以降で動きます。プラグインの用語集は、指定した側(stable / dev)に無ければ、もう片方から取ります。
 
 ```bash
 python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir path/to/folder

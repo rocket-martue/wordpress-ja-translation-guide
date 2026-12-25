@@ -14,6 +14,9 @@
     *-untranslated.po / *-fuzzy.po / *-translated.po    状態ごとの .po
     *-glossary.csv                                      Project Glossary(あるプロジェクトだけ。-readme では取らない)
 
+プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければ
+もう片方から取る(ファイル名はサイトが返したもの)。
+
 全部の取得と確認が済んでから、まとめて置き換える。中身が変わらないファイル(改行コード、
 エントリーの並び順、ヘッダーの PO-Revision-Date / X-Generator だけの違いを含む)は書き換えない。
 
@@ -21,6 +24,7 @@
     unsaved      git で元に戻せない(未コミット・未追跡・ignore)。git で確かめられないときは、
                  手元の訳のうち、今回取った .po にも waiting にも同じ訳が無いものがあるとき、
                  手元の用語集に、サイトに同じ行が無いものがあるとき
+                 (手元の -fuzzy.po は、原文が翻訳済みにあるものを除く)
     unimported   Import し忘れの疑い(手元で訳した原文が、サイトでは未翻訳か fuzzy のまま)
     local-terms  手元の用語集にだけある原語がある
 
@@ -113,6 +117,7 @@ class Project:
     po: dict[str, SiteFile]        # 状態名 -> ファイル
     glossary: SiteFile | None
     waiting: set[Entry] | None = None  # 必要になったときだけ waiting_entries() が取る
+    shared_glossary: bool = False      # 用語集を、先に指定したプロジェクトの側で扱う
 
     def files(self) -> list[SiteFile]:
         return [*self.po.values(), *([self.glossary] if self.glossary else [])]
@@ -263,7 +268,34 @@ def download_glossary(project: str) -> SiteFile | None:
     return SiteFile(safe_name(name, "-ja-glossary.csv"), body, len(terms), [])
 
 
-def download_project(project: str) -> Project:
+def other_side(project: str) -> str | None:
+    """プラグインの stable に対する dev、dev に対する stable。それ以外は None。"""
+    segments = project.split("/")
+    if len(segments) == 3 and segments[0] == "wp-plugins":
+        other = {"stable": "dev", "dev": "stable"}.get(segments[2])
+        if other:
+            return f"{segments[0]}/{segments[1]}/{other}"
+    return None
+
+
+def find_glossary(project: str, glossaries: dict[str, SiteFile | None]) -> SiteFile | None:
+    """プロジェクトの用語集。プラグインは、無ければ stable / dev のもう片方を見る。
+
+    glossaries は取得済みの結果(同じ用語集を 2 回取らないためのもの)。
+    """
+    for source in filter(None, (project, other_side(project))):
+        if source not in glossaries:
+            glossaries[source] = download_glossary(source)
+        found = glossaries[source]
+        if found:
+            if source != project:
+                print(f"{project}: 用語集は {source} から取った")
+            return found
+    print(f"{project}: 用語集は無い")
+    return None
+
+
+def download_project(project: str, glossaries: dict[str, SiteFile | None]) -> Project:
     counts = site_counts(project)
     print(f"{project}: {format_counts(counts)}")
     po: dict[str, SiteFile] = {}
@@ -272,16 +304,19 @@ def download_project(project: str) -> Project:
         check_count(f"{project} {status}", len(entries), counts[status])
         po[status] = SiteFile(f"{name[:-len('.po')]}-{suffix}.po", body, len(entries), entries)
 
-    # 翻訳済みか fuzzy の絞り込みだけが効かないときは、訳の有無では気づけない
-    fuzzy_keys = {key for key, _strings in po["fuzzy"].entries}
-    overlap = fuzzy_keys & {key for key, _strings in po["current"].entries}
-    if fuzzy_keys and len(overlap) * 2 >= len(fuzzy_keys):
+    # 翻訳済みか fuzzy の絞り込みだけが効かないときは、訳の有無では気づけない。
+    # 同じ原文に翻訳済みと別の訳の fuzzy が並ぶことはあるので、(原文, 訳) で比べる。
+    # 絞り込みが効いていなくても waiting の訳に置き換わって一致が減ることがあるので、基準は 4 分の 1
+    fuzzy = po["fuzzy"].entries
+    current = set(po["current"].entries)
+    overlap = sum(1 for entry in fuzzy if entry in current)
+    if fuzzy and overlap * 4 >= len(fuzzy):
         raise FetchError(
-            f"状態の絞り込みが効いていない(fuzzy の原文 {len(fuzzy_keys)} 件のうち "
-            f"{len(overlap)} 件が翻訳済みにもある): {project}")
+            f"状態の絞り込みが効いていない(fuzzy {len(fuzzy)} 件のうち "
+            f"{overlap} 件が同じ訳で翻訳済みにもある): {project}")
 
-    # プラグインの用語集は stable に付く。readme では取らない
-    glossary = None if project.endswith("-readme") else download_glossary(project)
+    # readme では用語集を取らない
+    glossary = None if project.endswith("-readme") else find_glossary(project, glossaries)
     return Project(project, po, glossary)
 
 
@@ -405,6 +440,11 @@ def check_unsaved(project: Project, changed: list[Path]) -> list[Problem]:
                 "unsaved", f"git で確かめられず、手元のファイルを .po として読めない: {path.name}"))
             continue
         only_local = [entry for entry in local if entry not in site]
+        # fuzzy を直して Import したあとは、手元の -fuzzy.po に残る古い訳がサイトのどこにも無い。
+        # 原文が翻訳済みにあるものは除く(-untranslated.po と -translated.po は除かない)
+        if path.name == project.po["fuzzy"].name:
+            translated = {key for key, _strings in project.po["current"].entries}
+            only_local = [entry for entry in only_local if entry[0] not in translated]
         # waiting で Import 済みの訳は、保存する .po のどれにも出ないことがある
         if only_local:
             waiting = waiting_entries(project)
@@ -619,14 +659,21 @@ def save(projects: list[Project], directory: Path) -> None:
             notes.append(
                 f"注意: {blank.name} が残っている。Import が済んだのを確かめてから消す"
                 f"(残っていると、次の --blank が止まる)")
-        if project.glossary is None and not project.name.endswith("-readme"):
+        if project.glossary is None and not project.shared_glossary and not project.name.endswith("-readme"):
             stem = project.po["untranslated"].name[:-len("-untranslated.po")]
-            if (directory / f"{stem}-glossary.csv").exists():
-                notes.append(f"注意: サイトに用語集が無い。手元の {stem}-glossary.csv は残している")
+            stems = [stem]
+            if other_side(project.name):
+                # もう片方から取った用語集が残っていることがある
+                stems.append(re.sub(
+                    r"-(stable|dev)-ja$", lambda m: "-dev-ja" if m[1] == "stable" else "-stable-ja", stem))
+            for name in (f"{s}-glossary.csv" for s in stems):
+                if (directory / name).exists():
+                    notes.append(f"注意: サイトに用語集が無い。手元の {name} は残している")
 
     if writes:
         write_files(directory, writes)
-    print("\n".join(report + notes))
+    # stable と dev を両方指定したときは、同じ知らせが 2 回出るので 1 回にする
+    print("\n".join(report + list(dict.fromkeys(notes))))
 
 
 def run(args: argparse.Namespace, current: list[str]) -> int:
@@ -640,9 +687,14 @@ def run(args: argparse.Namespace, current: list[str]) -> int:
 
     projects: list[Project] = []
     saved_names: set[str] = set()
+    glossaries: dict[str, SiteFile | None] = {}
     for name in names:
         current[:] = [name]
-        project = download_project(name)
+        project = download_project(name, glossaries)
+        # stable と dev が同じ用語集になるときは、先のプロジェクトの側だけで扱う
+        if project.glossary and any(p.glossary is project.glossary for p in projects):
+            project.glossary = None
+            project.shared_glossary = True
         for file in project.files():
             if file.name.lower() in saved_names:
                 raise FetchError(f"違うプロジェクトの保存名がぶつかった: {file.name}")

@@ -895,6 +895,152 @@ class TooManyRequestsTest(FetchTestCase):
                 self.assertEqual(self.site.requests.count((PROJECT, kind)), 1)
 
 
+DEV = "wp-plugins/sample/dev"
+DEV_GLOSSARY = "wp-plugins-sample-dev-ja-glossary.csv"
+
+
+class GlossaryFallbackTest(FetchTestCase):
+    """プラグインの用語集は、stable と dev のどちらにあるか決まっていない。"""
+
+    def setUp(self):
+        super().setUp()
+        self.site.projects[DEV] = FakeProject()
+
+    def only(self, project: str) -> None:
+        for name in (PROJECT, DEV):
+            if name != project:
+                self.site.projects[name].glossary = None
+
+    def csv_names(self) -> list[str]:
+        return sorted(p.name for p in self.dir.glob("*.csv"))
+
+    def test_stable_takes_dev_glossary(self):
+        self.only(DEV)
+        out = self.fetch_ok()
+        self.assertEqual(self.csv_names(), [DEV_GLOSSARY])
+        self.assertIn(f"用語集は {DEV} から取った", out)
+
+    def test_dev_takes_stable_glossary(self):
+        self.only(PROJECT)
+        out = self.fetch_ok(projects=(DEV,))
+        self.assertEqual(self.csv_names(), [GLOSSARY])
+        self.assertIn(f"用語集は {PROJECT} から取った", out)
+
+    def test_own_glossary_comes_first(self):
+        out = self.fetch_ok()
+        self.assertEqual(self.csv_names(), [GLOSSARY])
+        self.assertNotIn((DEV, "glossary"), self.site.requests)
+        self.assertNotIn("から取った", out)
+
+    def test_none_on_both_sides(self):
+        self.only("")
+        out = self.fetch_ok()
+        self.assertEqual(self.csv_names(), [])
+        self.assertIn((DEV, "glossary"), self.site.requests)
+        self.assertIn("用語集は無い", out)
+
+    def test_failure_on_the_other_side(self):
+        self.only(DEV)
+        self.site.overrides[(DEV, "glossary")] = Response(500, b"error")
+        self.assert_untouched(1)
+
+    def test_both_projects_share_one_glossary(self):
+        for source in (DEV, PROJECT):
+            for projects in ((PROJECT, DEV), (DEV, PROJECT)):
+                with self.subTest(source=source, projects=projects):
+                    shutil.rmtree(self.dir, ignore_errors=True)
+                    self.site.projects = {PROJECT: FakeProject(), DEV: FakeProject()}
+                    self.only(source)
+                    self.site.requests.clear()
+                    out = self.fetch_ok(projects=projects)
+                    name = DEV_GLOSSARY if source == DEV else GLOSSARY
+                    self.assertEqual(self.csv_names(), [name])
+                    self.assertEqual(self.site.requests.count((source, "glossary")), 1)
+                    self.assertEqual(out.count(f"件\t{name}"), 1)
+                    self.assertNotIn("用語集は無い", out)
+
+    def test_both_projects_and_both_glossaries(self):
+        self.fetch_ok(projects=(PROJECT, DEV))
+        self.assertEqual(self.csv_names(), sorted([GLOSSARY, DEV_GLOSSARY]))
+
+    def test_shared_glossary_is_checked_once(self):
+        self.only(DEV)
+        self.fetch_ok(projects=(PROJECT, DEV))
+        self.local(DEV_GLOSSARY, glossary_csv(("mine", "手元")))
+        out = self.assert_untouched(3, projects=(PROJECT, DEV))
+        self.assertEqual(out.count("[local-terms]"), 1)
+
+    def test_local_csv_of_either_side_is_reported(self):
+        self.only("")
+        for name in (GLOSSARY, DEV_GLOSSARY):
+            self.local(name, glossary_csv(("block", "ブロック")))
+        out = self.fetch_ok(projects=(PROJECT, DEV))
+        for name in (GLOSSARY, DEV_GLOSSARY):
+            self.assertEqual(out.count(f"手元の {name} は残している"), 1, out)
+
+    def test_other_than_plugins_does_not_look_aside(self):
+        for project in (OTHER, "meta/sample/stable"):
+            with self.subTest(project=project):
+                self.site.projects[project] = FakeProject(glossary=None)
+                self.site.requests.clear()
+                out = self.fetch_ok(projects=(project,))
+                self.assertEqual([p for p, kind in self.site.requests if kind == "glossary"], [project])
+                self.assertIn("用語集は無い", out)
+
+
+class OutsideGitFuzzyTest(FetchTestCase):
+    """fuzzy を直して Import したあとは、手元の -fuzzy.po の古い訳がサイトに無いのが普通。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fetch_ok()
+        data = self.site.projects[PROJECT]
+        data.fuzzy = []
+        data.current = data.current + [entry("Old text", "直した訳")]
+
+    def test_fixed_fuzzy_does_not_stop(self):
+        self.fetch_ok()
+
+    def test_fuzzy_not_on_translated_still_stops(self):
+        self.local(FUZZY, po(*DEFAULT_FUZZY, entry("Mine", "手元だけ")))
+        out = self.assert_untouched(3)
+        self.assertIn(FUZZY, out)
+        self.assertIn("1 件", out)
+
+    def test_untranslated_and_translated_are_not_relaxed(self):
+        for name in (UNTRANSLATED, TRANSLATED):
+            with self.subTest(name=name):
+                path = self.dir / name
+                original = path.read_bytes()
+                self.local(name, po(entry("Old text", "手元の訳")))
+                out = self.assert_untouched(3)
+                self.assertIn(name, out)
+                path.write_bytes(original)
+
+
+class FuzzyOverlapTest(FetchTestCase):
+    """fuzzy と翻訳済みの重なりは、(原文+訳)で比べる。"""
+
+    def test_other_translation_of_same_original_is_normal(self):
+        data = self.site.projects[PROJECT]
+        data.current = data.current + [entry("Old text", "翻訳済みの訳")]
+        self.fetch_ok()
+
+    def overlap_one_of(self, total: int) -> None:
+        data = self.site.projects[PROJECT]
+        data.fuzzy = [entry(f"Fuzzy {i}", "古い訳") for i in range(total)]
+        data.current = data.current + [data.fuzzy[0]]
+
+    def test_quarter_of_same_translations_fails(self):
+        self.overlap_one_of(4)
+        out = self.assert_untouched(1)
+        self.assertIn("絞り込み", out)
+
+    def test_less_than_quarter_passes(self):
+        self.overlap_one_of(5)
+        self.fetch_ok()
+
+
 class WriteTest(FetchTestCase):
     def setUp(self):
         super().setUp()
