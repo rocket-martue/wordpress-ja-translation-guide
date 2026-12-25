@@ -14,6 +14,11 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
     python scripts/validate_po.py "path/to/*.po"
     python scripts/validate_po.py --errors-only path/to/ja.po
     python scripts/validate_po.py --ignore NUM_SPACING_TOKEN path/to/ja.po
+    python scripts/validate_po.py --check-terminal path/to/ja.po
+
+--check-terminal:
+    文末の記号が原文と対応しているか(TERMINAL)も検査する。原文が ! ? で
+    訳文を「。」にした意訳や、略語のピリオドも指摘するので、既定では無効。
 
 --errors-only と --ignore の違い:
     --errors-only  表示だけを ERROR に絞る。終了コードには影響しない
@@ -46,6 +51,8 @@ WordPress 日本語翻訳スタイルガイドに基づいて、機械的に検�
                         (「読み込み中...」→「読み込み中…」。公式スタイルガイドに
                          規定はなく #ja-docs での合意に基づく)
   WRITING_CONVENTION    「ください」「すべて」「すでに」等の表記 [WARN]
+  TERMINAL              文末の記号が原文と対応していない [WARN]
+                        (--check-terminal を付けたときだけ)
 """
 from __future__ import annotations
 
@@ -827,6 +834,120 @@ def check_writing_conventions(entry: PoEntry, filepath: Path) -> list[Violation]
 
 
 # ---------------------------------------------------------------------------
+# TERMINAL: 終端記号の対応。po_collect.py もここの terminal_reason() を import して使う
+# (判定を二重に持たない)。
+# ---------------------------------------------------------------------------
+
+HOLD_RE = re.compile(r"\s*\[要確認[^\]]*\]")
+TRAILING_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>\s*$")
+TERM_RUN_RE = re.compile(r"[!?]+$")   # 末尾の `!` `?` の連続(`!!!` を `!` に減らさせない)
+
+
+def strip_trailing_tags(s: str) -> str:
+    """末尾のタグ(</strong> や <br> など)を剥がす。タグの手前にある終端記号を判定するため。"""
+    s = s.rstrip()
+    while True:
+        m = TRAILING_TAG_RE.search(s)
+        if not m:
+            return s
+        s = s[: m.start()].rstrip()
+
+
+def run_len(s: str, ch: str) -> int:
+    """末尾に ch が何個連続しているか。終端記号を「1 個だけ」に保つために使う。"""
+    n = 0
+    while s.endswith(ch):
+        n += 1
+        s = s[: -len(ch)]
+    return n
+
+
+def ellipsis_units(s: str) -> int:
+    """末尾の省略記号の個数。`...` と `…` は同じ 1 個として数える。
+
+    個数まで見ないと、原文 `Loading...`(1 個)に対して訳文「読み込み中……」(2 個)が通る。
+    """
+    t = s.replace("...", "…")
+    n = 0
+    while t.endswith("…"):
+        n += 1
+        t = t[:-1]
+    return n
+
+
+def terminal_reason(msgid: str, msgstr: str) -> str | None:
+    """終端記号は原文にあるものだけを写す。
+
+    根拠(いずれも公式スタイルガイド由来。references/ の該当節):
+    - word-choice-rules.md 2-8「句読点の有無は原文に合わせる」 → 原文の `.` は「。」、原文に無ければ付けない
+    - notation-rules.md 1-2「疑問符・感嘆符は半角」+ 1-4「半角文字と全角文字の間にスペース」 → `!` `?` は半角のまま、直前に半角スペース
+    - notation-rules.md 1-4「コロン記号 (:) の前にはスペースを入れない」 → `:` は半角のまま写す
+    """
+    s = strip_trailing_tags(msgid)
+    t = strip_trailing_tags(msgstr)
+    if not s or not t:
+        return None
+    if s.endswith(("...", "…")):
+        want, got = ellipsis_units(s), ellipsis_units(t)
+        if got == want:
+            return None
+        return ("TERMINAL: 原文の末尾の省略記号は %d 個 → 訳文も同じ数の「…」で終える(訳文は %d 個)"
+                % (want, got))
+    last = s[-1]
+    if last == ".":
+        # 連続の長さまで見る。`endswith` だけだと原文の `.` 1 個に対して `。。` が通る
+        if run_len(t, "。") == 1:
+            return None
+        return "TERMINAL: 原文が '.' で終わる → 訳文は「。」1 つで終える"
+    if last in "!?":
+        # 1 文字ではなく連続で比べる。`Deletes them all !!!` を「削除します !」にすると
+        # 原文の終端記号を減らしたことになる
+        run = TERM_RUN_RE.search(s).group()
+        m = TERM_RUN_RE.search(t)
+        if m is None or m.group() != run:
+            return "TERMINAL: 原文が '%s' で終わる → 訳文も半角 '%s' で終える(直前に半角スペース)" % (run, run)
+        prev = t[: m.start()][-1:]
+        if prev == " " or (prev.isascii() and prev.isalnum()):
+            return None  # 半角スペース、または半角英数字の直後ならそのまま(記号の直後は不可)
+        return "TERMINAL: 日本語の直後の '%s' は直前に半角スペースを入れる" % run
+    if last == ":":
+        if run_len(t, ":") == run_len(s, ":"):
+            return None
+        return "TERMINAL: 原文が ':' で終わる → 訳文も同じ数の半角 ':' で終える"
+    if last in ")\"'>*]}」』":
+        return None  # 閉じ括弧・引用符で終わる原文は判定しない
+    # `…` も終端記号として扱う。上で原文末尾の `…` を特別扱いしている以上、原文に無い
+    # 省略記号を訳文が足すのも「終端記号は原文にあるものだけ」の規則に反する
+    if t[-1] in "。.!?:…":
+        return "TERMINAL: 原文に終端記号が無い → 訳文の末尾 '%s' を外す" % t[-1]
+    return None
+
+
+def check_terminal(entry: PoEntry, filepath: Path) -> list[Violation]:
+    """
+    TERMINAL: 文末の記号が原文と対応しているか。
+
+    複数形は msgid_plural で判定し、`[要確認: …]` は剥がしてから見る。
+    _CHECKS には入れない(入れると既定で有効になる)。
+    """
+    source = entry.msgid_plural or entry.msgid
+    for msgstr in _all_msgstrs(entry):
+        reason = terminal_reason(source, HOLD_RE.sub("", msgstr).strip())
+        if reason:
+            return [Violation(
+                filepath=filepath,
+                entry=entry,
+                rule_id="TERMINAL",
+                severity="WARN",
+                message=(
+                    f"{reason.split(': ', 1)[1]}\n"
+                    f"  msgstr: \"{msgstr[:80]}\""
+                ),
+            )]
+    return []
+
+
+# ---------------------------------------------------------------------------
 # ファイル単位の検証
 # ---------------------------------------------------------------------------
 
@@ -855,13 +976,17 @@ KNOWN_RULE_IDS = frozenset({
     "PUNCT_SPACING",
     "ELLIPSIS",
     "WRITING_CONVENTION",
+    "TERMINAL",
 })
 
 
-def validate_file(filepath: Path) -> tuple[list[PoEntry], list[Violation]]:
+def validate_file(
+    filepath: Path, terminal: bool = False,
+) -> tuple[list[PoEntry], list[Violation]]:
     """
     .po ファイルを読み込み、全チェックを実行する。
     (entries, violations) を返す。
+    terminal=True のときは TERMINAL(--check-terminal)も実行する。
     """
     try:
         text = filepath.read_text(encoding='utf-8')
@@ -870,11 +995,12 @@ def validate_file(filepath: Path) -> tuple[list[PoEntry], list[Violation]]:
 
     entries = parse_po(text)
     violations: list[Violation] = []
+    checks = _CHECKS + [check_terminal] if terminal else _CHECKS
 
     for entry in entries:
         if not _is_translated(entry):
             continue  # 未翻訳エントリーはスキップ
-        for check in _CHECKS:
+        for check in checks:
             violations.extend(check(entry, filepath))
 
     return entries, violations
@@ -927,6 +1053,11 @@ def main(argv: list[str] | None = None) -> int:
         help="ERROR レベルの違反のみ表示する(WARN は表示しない。終了コードは変わらない)",
     )
     parser.add_argument(
+        "--check-terminal",
+        action="store_true",
+        help="文末の記号が原文と対応しているか(TERMINAL)も検査する",
+    )
+    parser.add_argument(
         "--ignore",
         action="append",
         metavar="RULE",
@@ -961,7 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         try:
-            entries, violations = validate_file(filepath)
+            entries, violations = validate_file(filepath, terminal=args.check_terminal)
         except Exception as e:
             print(f"[ERROR] 読み込みエラー: {filepath}: {e}", file=sys.stderr)
             has_read_error = True

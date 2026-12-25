@@ -21,6 +21,9 @@
     python /path/to/apply_translations.py path/to/ja.po translations.json
     python /path/to/apply_translations.py path/to/ja.po '{"0": "訳文A", "1": "訳文B"}'
 
+    # fuzzy を直す: 訳を空にした写し(x-fuzzy-blank.po)を同じディレクトリに作る
+    python /path/to/apply_translations.py path/to/x-fuzzy.po --blank
+
     JSON の値は2形式:
       推奨:   {"0": {"msgid": "Original text", "msgstr": "訳文"}}
               インデックス位置の msgid と照合し、ズレていれば msgid で
@@ -36,6 +39,18 @@
 複数形エントリー (msgid_plural):
     --list に (plural) マーク付きで表示される。書き込むと、存在する
     すべての msgstr[N] 行に同じ訳文が入る(日本語は単数/複数を区別しないため)。
+
+--blank:
+    GlotPress で状態を fuzzy に絞ってエクスポートした .po (#, fuzzy フラグが
+    付かず、訳が入っている)を直すためのもの。全エントリーの msgstr を空にした
+    写しを {元の名前}-blank.po に作り、--list → apply のループに載せられるように
+    する。元のファイルは変えない。出力先は選べず、既にあれば上書きしない。
+    翻訳エントリーが 0 件なら、写しを作らずに終了コード 0。
+    受け付けるのはファイル名が -fuzzy.po で終わるものだけ(大文字小文字は
+    問わない。翻訳済みの .po を渡すと、正しい訳まで空になるため)。
+    #, fuzzy の付いたエントリーがあるファイルでは作らない(翻訳済みが混ざった
+    .po だと、正しい訳まで空になるため)。
+    --list / --start / --count / TRANSLATIONS とは同時に指定できない。
 
 終了コード:
     0 = 成功(すべて書き込み)。--help / -h によるヘルプ表示も 0
@@ -508,9 +523,127 @@ def cmd_apply(po_path: Path, translations_arg: str) -> int:
     )
     if errors:
         print(f"⚠️ {len(errors)}件は書き込めませんでした(上記 [ERROR] を確認)")
-    print(f"次: python {validate_script} {po_path} で検証してから次のバッチへ")
+    print(f"次: python {validate_script} {po_path} --check-terminal で検証してから次のバッチへ")
 
     return 2 if errors else 0
+
+
+# ---------------------------------------------------------------------------
+# コマンド: --blank
+# ---------------------------------------------------------------------------
+
+_MSGSTR_LINE_RE = re.compile(r'^(msgstr(?:\[\d+\])?)\s+"')
+
+
+def _blank_msgstrs(lines: list[str]) -> list[str]:
+    """
+    ヘッダー以外の msgstr を空にした行リストを返す。折り返しの継続行は落とす。
+    コメントと obsolete (#~) はそのまま残す。
+    """
+    result: list[str] = []
+    msgid = ""
+    state = ""  # "msgid" / "msgstr"(空にした) / ""(その他)
+
+    for raw in lines:
+        line = raw.strip().lstrip('\ufeff')
+
+        if line.startswith('#'):
+            result.append(raw)
+            continue
+
+        if line.startswith('"'):
+            if state == "msgstr":
+                continue
+            if state == "msgid":
+                msgid += _unescape(line[1:-1])
+            result.append(raw)
+            continue
+
+        m = re.match(r'^msgid\s+"(.*)"$', line)
+        if m:
+            msgid = _unescape(m.group(1))
+            state = "msgid"
+            result.append(raw)
+            continue
+
+        m = _MSGSTR_LINE_RE.match(line)
+        if m and msgid:  # msgid が空ならヘッダー
+            state = "msgstr"
+            result.append(f'{m.group(1)} ""\n')
+            continue
+
+        state = ""
+        result.append(raw)
+
+    return result
+
+
+def cmd_blank(po_path: Path) -> int:
+    # 書く前の照合には validate_po.py のパーサーを使う(apply 側とは別の実装で
+    # 元の全エントリーを数えるため)
+    import validate_po
+
+    if not po_path.name.lower().endswith("-fuzzy.po"):
+        print(
+            f"[ERROR] --blank はファイル名が -fuzzy.po で終わるものだけを受け付けます: {po_path}\n"
+            f"  翻訳済みの .po を渡すと、正しい訳まで空になります。GlotPress で状態を\n"
+            f"  fuzzy に絞ってエクスポートした -fuzzy.po を渡してください",
+            file=sys.stderr,
+        )
+        return 2
+
+    out_path = po_path.with_name(f"{po_path.stem}-blank{po_path.suffix}")
+    try:
+        lines = _read_lines(po_path)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        return 2
+
+    originals = validate_po.parse_po(''.join(lines).lstrip('\ufeff'))
+    if not originals:
+        print(f"直すものがありません(翻訳エントリーが 0 件です): {po_path}")
+        return 0
+
+    if out_path.exists():
+        print(
+            f"[ERROR] 出力先が既にあるため上書きしません: {out_path}\n"
+            f"  前回の写しなら、Import が済んだのを確かめてから消してください",
+            file=sys.stderr,
+        )
+        return 2
+
+    fuzzy_count = sum(1 for e in originals if e.is_fuzzy)
+    if fuzzy_count:
+        print(
+            f"[ERROR] #, fuzzy の付いたエントリーが {fuzzy_count} 件あるため、写しを作りません。\n"
+            f"  翻訳済みが混ざった .po だと、正しい訳まで空になります。GlotPress で状態を\n"
+            f"  fuzzy に絞ってエクスポートし直してください。\n"
+            f"  エクスポートし直せない場合は .po エディターで直してください",
+            file=sys.stderr,
+        )
+        return 2
+
+    new_lines = _blank_msgstrs(lines)
+    expected = [(e.msgid, e.msgid_plural) for e in originals]
+    actual = [(e.msgid, e.msgid_plural) for e in _find_untranslated(new_lines)]
+    if actual != expected:
+        print(
+            f"[ERROR] 写しの未翻訳一覧が元のエントリーと一致しないため、書き込みません"
+            f"(元: {len(expected)} 件 / 写し: {len(actual)} 件)",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        with out_path.open('x', encoding='utf-8') as f:
+            f.write(''.join(new_lines))
+    except OSError as e:
+        print(f"[ERROR] 書き込みエラー: {e}", file=sys.stderr)
+        return 2
+
+    print(f"✅ {len(actual)}件の訳を空にした写しを作りました: {out_path}")
+    print(f"次: python {Path(__file__).resolve()} {out_path} --list")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +779,11 @@ def main(argv: list[str] | None = None) -> int:
         dest="list_mode",
         help="未翻訳エントリーを一覧表示する",
     )
+    parser.add_argument(
+        "--blank",
+        action="store_true",
+        help="訳を空にした写し ({元の名前}-blank.po) を作る(fuzzy の直し用)",
+    )
     # default は None(未指定)。0 を既定値にすると `--start 0` の明示指定と
     # 区別できず、--list なしの `--start 0` を弾けなくなる
     parser.add_argument(
@@ -667,6 +805,16 @@ def main(argv: list[str] | None = None) -> int:
     # -h / --help はここで表示され SystemExit(0) になる(終了コード 0)
     args = parser.parse_args(args_list)
     po_path = Path(args.po_file)
+
+    if args.blank:
+        if (args.list_mode or args.translations is not None
+                or args.start is not None or args.count is not None):
+            print(
+                "[ERROR] --blank は --list / --start / --count / TRANSLATIONS と同時に指定できません",
+                file=sys.stderr,
+            )
+            return 2
+        return cmd_blank(po_path)
 
     if args.list_mode:
         if args.translations is not None:

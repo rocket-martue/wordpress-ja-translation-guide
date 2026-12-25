@@ -45,7 +45,7 @@ Detailed rules and examples are in `references/` (in Japanese):
 5. Scroll to the bottom of the page, change "all current" to "only matching the filter", then click "Export" to download the `.po` file
 6. Ask Claude to translate the downloaded `.po` file
 7. Review the translations and fix them as needed
-8. Run `python scripts/validate_po.py path/to/ja.po` to catch rule violations that can be detected mechanically
+8. Run `python scripts/validate_po.py path/to/ja.po --check-terminal` to catch rule violations that can be detected mechanically (`--check-terminal` also compares the ending punctuation with the original)
 9. Upload the translated `.po` file with "Import Translations" at the bottom of the page on translate.wordpress.org
 
 ### Claude Code / Claude.ai (Desktop, Cowork)
@@ -103,7 +103,7 @@ The following scripts are in `scripts/`. They need Python 3.8 or later and use o
 | `update_glossary.py` | Fetches the official glossary and updates the table in `references/glossary.md` (`--check` exits with 1 if there are differences) |
 | `validate_po.py` | Checks a `.po` file for rule violations that can be detected mechanically |
 | `fix_spacing.py` | Inserts half-width spaces between half-width letters and full-width characters (dry run by default) |
-| `apply_translations.py` | Writes translations into a `.po` file in batches |
+| `apply_translations.py` | Writes translations into a `.po` file in batches (`--blank` makes a copy with empty translations for redoing fuzzy strings) |
 | `po_chunk.py` / `po_collect.py` / `po_apply_loop.py` | Split untranslated strings into chunks, collect and check draft translations, then apply and validate them |
 
 Release `.skill` files are built by GitHub Actions (`.github/workflows/release.yml`) from the contents of a `vX.Y.Z` tag and attached to [Releases](../../releases) automatically. Run the tests with `python -m unittest discover -s tests`.

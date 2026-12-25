@@ -231,7 +231,7 @@ def main() -> int:
     if blocked:
         print("blocked のエントリーは未翻訳のまま残ります。人間が個別に判断してください。")
     if exit_code == 0:
-        print("次: validate_po.py をフルで実行し、WARN を目視確認 → 人間レビュー → 手動 Import")
+        print("次: validate_po.py --check-terminal をフルで実行し、WARN を目視確認 → 人間レビュー → 手動 Import")
     return exit_code
 
 

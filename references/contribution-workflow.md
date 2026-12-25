@@ -4,14 +4,14 @@
 
 ## 目次
 
-- 1. 翻訳作業の共通フロー / 1.1. apply_translations.py の使い方 / 1.2. validate_po.py の使い方 / 1.3. fix_spacing.py の使い方 / 1.4. 分担パイプライン(po_chunk.py / po_collect.py / po_apply_loop.py)
+- 1. 翻訳作業の共通フロー / 1.1. apply_translations.py の使い方 / 1.2. validate_po.py の使い方 / 1.3. fix_spacing.py の使い方 / 1.4. 分担パイプライン(po_chunk.py / po_collect.py / po_apply_loop.py) / 1.5. Project Glossary を最初に読む / 1.6. 実ソースで文脈を確認する / 1.7. fuzzy を直す
 - 2. 自動化してよい範囲 / してはいけない範囲
 
 ## 1. 翻訳作業の共通フロー
 
-1. **差分検出**: 対象プロジェクトの未翻訳・fuzzy文字列を抽出する(SVN上の最新`.pot`との比較、またはtranslate.wordpress.org上のUntranslatedフィルタを利用)
+1. **差分検出**: 対象プロジェクトの未翻訳・fuzzy文字列を抽出する(SVN上の最新`.pot`との比較、またはtranslate.wordpress.org上のUntranslatedフィルタを利用)。fuzzy の直し方は「1.7」
 2. **既存訳の取得**: Exportリンクから、すでにCurrentになっている訳を取得し、表記統一の参考にする
-3. **下訳生成**: このSkillのルールに従って訳文ドラフトを生成する
+3. **下訳生成**: このSkillのルールに従って訳文ドラフトを生成する。訳し始める前に Project Glossary を確認し(「1.5」)、文脈に迷ったら実ソースを読む(「1.6」)
 4. **`.po`ファイルへの書き込み**: 生の`.po`構文に`str_replace`で直接書き込もうとしない。`scripts/apply_translations.py`経由でバッチ書き込みする(詳細は「1.1」を参照)
 5. **自動バリデーション**: プレースホルダー一致・ブランド名の未翻訳・表記ルール違反を機械的にチェックする(`scripts/validate_po.py` を使う)。**バッチ適用のたびに実行する**。ERROR が出た時点で原因バッチが特定でき、修正範囲が1バッチ分に収まる(「1.1」の運用ルールを参照)
 6. **人間レビュー**: ユーザー本人が目視で確認・修正する(ここは省略不可)
@@ -69,15 +69,17 @@ JSON の値は2形式あり、**msgid 照合付きのオブジェクト形式を
 
 ```
 ✅ 20件書き込みました。進捗: 20/190 (10%), 残り 170件
-次: python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po で検証してから次のバッチへ
+次: python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po --check-terminal で検証してから次のバッチへ
 ```
 
 **運用ルール(バッチループの標準形)**:
 
+始める前に、`validate_po.py --check-terminal` を一度実行して既存の指摘を控える(翻訳済みが混ざった `.po` では、既存訳の指摘も出る)。修正するのは今回書いた訳だけにして、既存訳の指摘は直さずにユーザーに報告する。
+
 1. **バッチを作る直前に必ず `--list` を取り直す**。インデックスは呼び出しごとに「その時点で未翻訳のエントリー」へ 0 から振り直されるため、書き込むたびにズレる。複数バッチ分の JSON を事前にまとめて作らない
 2. 訳文を生成し、msgid 照合付きのオブジェクト形式 JSON を作り、スクリプトを呼び出してファイルに書き込む。書き込めたかどうかはスクリプトの出力で判断する
 3. スクリプトが返す進捗と WARN / ERROR を確認する
-4. **バッチ適用のたびに `validate_po.py` を実行し、ERROR が出たら次のバッチに進む前に修正する**(apply_translations.py と同じ場所にある。フルパスで呼ぶ)
+4. **バッチ適用のたびに `validate_po.py --check-terminal` を実行し、ERROR が出たら次のバッチに進む前に修正する**(apply_translations.py と同じ場所にある。フルパスで呼ぶ)。今回書いた訳の WARN もここで目を通す
 5. 未翻訳が無くなるまで 1 に戻る
 
 スクリプトが利用できない環境では、1件ずつ逐次`str_replace`で書き込む。
@@ -94,6 +96,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py pa
 python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py "path/to/languages/*.po"
 python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py --errors-only path/to/ja.po  # ERROR のみ表示
 python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py --ignore NUM_SPACING_TOKEN path/to/ja.po  # 特定ルールを除外
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py --check-terminal path/to/ja.po  # 文末の記号も検査
 
 # リポジトリをクローンして使う場合
 python /path/to/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po
@@ -114,8 +117,18 @@ python /path/to/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja
 | `PUNCT_SPACING` | WARN | 日本語直後の ! / ? の前にスペースがない |
 | `ELLIPSIS` | WARN | 省略記号にピリオド3個を使っている(`読み込み中...` → `読み込み中…`。公式規定外の #ja-docs 合意。notation-rules.md 7 参照) |
 | `WRITING_CONVENTION` | WARN | 「下さい」「全て」「既に」等の表記ゆれ |
+| `TERMINAL` | WARN | 文末の記号(`.` `!` `?` `:` `…`)が原文と対応していない。**`--check-terminal` を付けたときだけ**検査する(word-choice-rules.md 2-8、notation-rules.md 1-2 / 1-4 参照) |
 
 ERROR が残った状態での Import は行わない。WARN は目視判断のうえ修正する。
+
+`TERMINAL` は、複数形は `msgid_plural` で判定し、`[要確認: …]` と末尾の HTML タグは剥がして見る。閉じ括弧・引用符で終わる原文は判定しない。次のような訳は、直す必要がなくても指摘されることがあるので、1 件ずつ読んで判断する。
+
+- 原文が `!` `?` で、訳文を「。」にした意訳(`Try again!` →「もう一度お試しください。」)
+- 略語のピリオドで終わる原文(`etc.` など)
+- 原文末尾の `&hellip;` を、訳文で「…」にしたもの
+- 原文のまま残した訳
+- 原文の末尾が `<key>` のような引数の表記(HTML タグとして剥がされ、その手前の記号で判定される)
+- 文の途中で切れた断片(後ろに値やリンクが続く原文)
 
 `--errors-only` と `--ignore` は用途が違う:
 
@@ -193,7 +206,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/po_apply_loop.py 
 | `PH_MISMATCH` | プレースホルダーの数・種類(`validate_po.py` と同じ判定。番号付きへの並べ替えは通る) | SKILL.md「プレースホルダー」 |
 | `PH_NUM_SPACE` | `translators:` コメントから数値に置き換わると分かる `%s` 系プレースホルダーと日本語の間の半角スペース(`%2$s件中 %1$s件` → `%2$s件中%1$s件`)。`validate_po.py` の `NUM_SPACING` は `%d` 系しか見ない。バージョン番号(`version number`)は名前の一部の数字なので対象外(`PHP %s 以降` は通る) | notation-rules.md 6-1 |
 | `FULLWIDTH` | 全角記号 `！？（）：；` | notation-rules.md 1-2 |
-| `TERMINAL` | 終端記号は原文にあるものだけを写す。原文の `.` は「。」、`!` `?` は半角のまま直前に半角スペース、`:` は半角のまま、原文に無ければ付けない | word-choice-rules.md 2-8、notation-rules.md 1-2 / 1-4 |
+| `TERMINAL` | 終端記号は原文にあるものだけを写す。原文の `.` は「。」、`!` `?` は半角のまま直前に半角スペース、`:` は半角のまま、原文に無ければ付けない(判定は `validate_po.py --check-terminal` と同じ) | word-choice-rules.md 2-8、notation-rules.md 1-2 / 1-4 |
 | `HTML_TAG` | HTML タグの種類・数・入れ子(翻訳対象の属性 `title` `alt` などは除いて比較) | SKILL.md「翻訳しないもの」 |
 | `ID_MISMATCH` / `CTX_MISMATCH` | `id` / `ctx` が対応表の msgid / msgctxt と食い違う(番号ズレ) | — |
 
@@ -205,6 +218,59 @@ NG は `rework.json` に落ちて `chunks/rework_NN.md`(前回の下訳と NG �
 - 原文に `100% free` のような裸の `%` があると `% f` がプレースホルダーとして誤検出され、構造上書き込めない。`pool.json` には残るが apply で `blocked.json` に落ちるので、訳案を添えて人間に渡す
 - 3 本とも `.po` への書き込みは `apply_translations.py` をサブプロセスで呼ぶだけで、自前では書き戻さない
 - `po_apply_loop.py` が完走しても「人間レビュー → 手動 Import」は残る(2 節)。スクリプトの末尾もそう案内する
+
+### 1.5. Project Glossary を最初に読む
+
+訳し始める前に、対象の `.po` と同じディレクトリに `*-glossary.csv`(そのプロジェクト専用の用語集。GlotPress からのエクスポート)があるか確かめ、あれば読む。
+
+- 一般語(`override` `dimensions` のような普通の英単語)は、**Project Glossary(CSV) → `references/glossary.md`** の順に引く
+- 既存訳が用語集と食い違うときは用語集に従う(既存訳は承認済みでも間違っていることがある)
+- 製品固有の UI ラベル・機能名(メニュー項目、ボタン、設定名)は、同じプロジェクトの承認済み訳に揃える。Project Glossary と食い違ったら `[要確認]`
+
+### 1.6. 実ソースで文脈を確認する
+
+見出しか本文か、ボタンかツールチップかは `msgid` だけでは分からず、語尾がそこで決まる。迷ったら、`.po` の `#:` 行のパスを使って SVN の実ソースを読む。
+
+| 種類 | 取得先 | version の調べ方 |
+|---|---|---|
+| プラグイン | `https://plugins.svn.wordpress.org/{slug}/tags/{version}/{path}`(開発版 `-dev` の `.po` と、Stable tag が `trunk` のプラグインは `tags/{version}/` の代わりに `trunk/`) | `trunk/readme.txt`(`README.txt` のこともある)の Stable tag |
+| テーマ | `https://themes.svn.wordpress.org/{slug}/{version}/{path}` | `https://themes.svn.wordpress.org/{slug}/` の一覧 |
+| コア | `https://core.svn.wordpress.org/trunk/{path}`(開発版以外は `trunk/` の代わりに `branches/{version}/`) | 翻訳対象のバージョン |
+
+- `{slug}` はファイル名から取る(例: `wp-plugins-{slug}-stable-ja.po`)
+- WordPress.org のサイト群(meta)は、決まった取得先を書けない
+- 取得先が分からない、ファイルが見つからない、または外部のサイトに接続できない環境では、探し回らずに `[要確認]` にする
+- `dist/*.js:2` のようなビルド済みファイルは、行番号が役に立たない。`msgid` で検索しても文脈が読めなければ `[要確認]` にする
+- readme の `.po` には `#:` 行が無い。代わりに `#. Found in description list item.` のようなコメント行で、見出し・本文・箇条書きのどれかが分かる
+
+### 1.7. fuzzy を直す
+
+fuzzy の訳文は、単体では自然な日本語に見えることが多い。`msgid` と `msgstr` を**一語ずつ**突き合わせる。よくある壊れ方は次の 4 つ。この 4 つの中で機械で見つかるのは、4 つ目(`validate_po.py` の `PH_MISMATCH`)だけ。
+
+- 原文から消えた語が、訳文に残っている
+- 原文に足された語が、訳されていない
+- 数値やバージョンが古い(原文は `PHP 8.1`、訳文は「7.2」)
+- プレースホルダーの型が違う(原文は `%1$s`、訳文は `%1$d`)
+
+`apply_translations.py --list` には、`#, fuzzy` の付いたエントリーは出ない。GlotPress で状態を fuzzy に絞ってエクスポートした `.po` は、フラグが付かず訳が入っているので、これも `--list` に出ない。そのまま Import すると、見直していない古い訳まで、選んだステータス(waiting / current)で取り込まれる(GlotPress 本体の挙動。translate.wordpress.org 独自の処理の影響は未確認)。そこで、訳を空にした写しを作り、1.1 のループに載せて直す。
+
+1. 写しを作る。同じディレクトリに `x-fuzzy-blank.po` ができ、元の `x-fuzzy.po` は変わらない
+
+   ```bash
+   python ~/.claude/skills/wordpress-ja-translation-guide/scripts/apply_translations.py path/to/x-fuzzy.po --blank
+   ```
+
+   - 受け付けるのはファイル名が `-fuzzy.po` で終わるものだけ(大文字小文字は問わない。終了コード 2)。翻訳済みの `.po` を渡すと正しい訳まで空になるので、GlotPress で状態を fuzzy に絞ってエクスポートした `-fuzzy.po` を渡す
+   - 出力先は選べない。既にあるときは上書きせずに止まる(終了コード 2)
+   - 翻訳エントリーが 0 件なら、写しを作らずに終わる(終了コード 0)
+   - `#, fuzzy` の付いたエントリーが 1 件でもあると、写しを作らずに止まる(終了コード 2)。翻訳済みと混ざった `.po` だと、正しい訳まで消えるため。GlotPress で状態を fuzzy に絞ってエクスポートし直す
+   - エクスポートし直せない `.po`(手元で msgmerge したものなど)は、この手順の対象外。Poedit などの `.po` エディターで、突き合わせて直してからフラグを外す
+
+2. 写しに対して、1.1 のループ(`--list` → 訳 → apply → `validate_po.py --check-terminal`)を回す。古い訳は元の `x-fuzzy.po` を読み、`msgid` と一語ずつ突き合わせる(`--list` の `msgid` は先頭 120 文字までなので、長い原文は元の `.po` で全文を読む)。古い訳を土台にして、原文とずれた所だけを直す(空から書き直すと、承認済みの言い回しまで変わりやすい)
+3. 自信のない訳は、通常のループと同じく `[要確認: …]` を付けて書く。空のまま残るのは、まだ見ていないエントリーと、プレースホルダーの都合などで書き込めなかったエントリーだけにする。空のものは Import で飛ばされる(WordPress の `pomo/po.php` が空の訳を取り除き、GlotPress が読み飛ばす)
+4. ループが終わったら、人間に渡す前に、元の `x-fuzzy.po` と写しの訳を並べ、変えるつもりのない所が変わっていないか見る
+5. 人間がレビューして `[要確認` をすべて解消し、残っていないことを写しの検索で確かめてから、**写し(`x-fuzzy-blank.po`)のほうを**手動で Import する
+6. 人間の Import が済んだのを確かめてから、写しを消す(残っていると、次の `--blank` が止まる)
 
 ## 2. 自動化してよい範囲 / してはいけない範囲
 
