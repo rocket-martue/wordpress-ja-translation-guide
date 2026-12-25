@@ -231,19 +231,19 @@ NG は `rework.json` に落ちて `chunks/rework_NN.md`(前回の下訳と NG �
 
 | 種類 | 取得先 | version の調べ方 |
 |---|---|---|
-| プラグイン | `https://plugins.svn.wordpress.org/{slug}/tags/{version}/{path}`(開発版 `-dev` の `.po` は `tags/{version}/` の代わりに `trunk/`) | `trunk/readme.txt`(`README.txt` のこともある)の Stable tag |
+| プラグイン | `https://plugins.svn.wordpress.org/{slug}/tags/{version}/{path}`(開発版 `-dev` の `.po` と、Stable tag が `trunk` のプラグインは `tags/{version}/` の代わりに `trunk/`) | `trunk/readme.txt`(`README.txt` のこともある)の Stable tag |
 | テーマ | `https://themes.svn.wordpress.org/{slug}/{version}/{path}` | `https://themes.svn.wordpress.org/{slug}/` の一覧 |
 | コア | `https://core.svn.wordpress.org/trunk/{path}`(開発版以外は `trunk/` の代わりに `branches/{version}/`) | 翻訳対象のバージョン |
 
 - `{slug}` はファイル名から取る(例: `wp-plugins-{slug}-stable-ja.po`)
 - WordPress.org のサイト群(meta)は、決まった取得先を書けない
-- 取得先が分からない、またはファイルが見つからないときは、探し回らずに `[要確認]` にする
+- 取得先が分からない、ファイルが見つからない、または外部のサイトに接続できない環境では、探し回らずに `[要確認]` にする
 - `dist/*.js:2` のようなビルド済みファイルは、行番号が役に立たない。`msgid` で検索しても文脈が読めなければ `[要確認]` にする
 - readme の `.po` には `#:` 行が無い
 
 ### 1.7. fuzzy を直す
 
-fuzzy の訳文は、単体では自然な日本語に見えることが多い。`msgid` と `msgstr` を**一語ずつ**突き合わせる。よくある壊れ方は次の 4 つ。機械で見つかるのは 4 つ目(`validate_po.py` の `PH_MISMATCH`)だけ。
+fuzzy の訳文は、単体では自然な日本語に見えることが多い。`msgid` と `msgstr` を**一語ずつ**突き合わせる。よくある壊れ方は次の 4 つ。この 4 つの中で機械で見つかるのは、4 つ目(`validate_po.py` の `PH_MISMATCH`)だけ。
 
 - 原文から消えた語が、訳文に残っている
 - 原文に足された語が、訳されていない
@@ -258,8 +258,10 @@ fuzzy の訳文は、単体では自然な日本語に見えることが多い�
    python ~/.claude/skills/wordpress-ja-translation-guide/scripts/apply_translations.py path/to/x-fuzzy.po --blank
    ```
 
+   - 受け付けるのはファイル名が `-fuzzy.po` で終わるものだけ(大文字小文字は問わない。終了コード 2)。翻訳済みの `.po` を渡すと正しい訳まで空になるので、GlotPress で状態を fuzzy に絞ってエクスポートした `-fuzzy.po` を渡す
    - 出力先は選べない。既にあるときは上書きせずに止まる(終了コード 2)
    - `#, fuzzy` の付いたエントリーが 1 件でもあると、写しを作らずに止まる(終了コード 2)。翻訳済みと混ざった `.po` だと、正しい訳まで消えるため。GlotPress で状態を fuzzy に絞ってエクスポートし直す
+   - エクスポートし直せない `.po`(手元で msgmerge したものなど)は、この手順の対象外。Poedit などの `.po` エディターで、突き合わせて直してからフラグを外す
 
 2. 写しに対して、1.1 のループ(`--list` → 訳 → apply → `validate_po.py --check-terminal`)を回す。古い訳は元の `x-fuzzy.po` を読み、`msgid` と一語ずつ突き合わせる(`--list` の `msgid` は先頭 120 文字までなので、長い原文は元の `.po` で全文を読む)
 3. 自信のない訳は、通常のループと同じく `[要確認: …]` を付けて書く。空のまま残るのは、まだ見ていないエントリーと、プレースホルダーの都合などで書き込めなかったエントリーだけにする。空のものは Import で飛ばされる(WordPress の `pomo/po.php` が空の訳を取り除き、GlotPress が読み飛ばす)

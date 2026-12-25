@@ -45,6 +45,8 @@
     付かず、訳が入っている)を直すためのもの。全エントリーの msgstr を空にした
     写しを {元の名前}-blank.po に作り、--list → apply のループに載せられるように
     する。元のファイルは変えない。出力先は選べず、既にあれば上書きしない。
+    受け付けるのはファイル名が -fuzzy.po で終わるものだけ(大文字小文字は
+    問わない。翻訳済みの .po を渡すと、正しい訳まで空になるため)。
     #, fuzzy の付いたエントリーがあるファイルでは作らない(翻訳済みが混ざった
     .po だと、正しい訳まで空になるため)。
     --list / --start / --count / TRANSLATIONS とは同時に指定できない。
@@ -580,6 +582,15 @@ def cmd_blank(po_path: Path) -> int:
     # 元の全エントリーを数えるため)
     import validate_po
 
+    if not po_path.name.lower().endswith("-fuzzy.po"):
+        print(
+            f"[ERROR] --blank はファイル名が -fuzzy.po で終わるものだけを受け付けます: {po_path}\n"
+            f"  翻訳済みの .po を渡すと、正しい訳まで空になります。GlotPress で状態を\n"
+            f"  fuzzy に絞ってエクスポートした -fuzzy.po を渡してください",
+            file=sys.stderr,
+        )
+        return 2
+
     out_path = po_path.with_name(f"{po_path.stem}-blank{po_path.suffix}")
     if out_path.exists():
         print(f"[ERROR] 出力先が既にあるため上書きしません: {out_path}", file=sys.stderr)
@@ -597,7 +608,8 @@ def cmd_blank(po_path: Path) -> int:
         print(
             f"[ERROR] #, fuzzy の付いたエントリーが {fuzzy_count} 件あるため、写しを作りません。\n"
             f"  翻訳済みが混ざった .po だと、正しい訳まで空になります。GlotPress で状態を\n"
-            f"  fuzzy に絞ってエクスポートし直してください",
+            f"  fuzzy に絞ってエクスポートし直してください。\n"
+            f"  エクスポートし直せない場合は .po エディターで直してください",
             file=sys.stderr,
         )
         return 2

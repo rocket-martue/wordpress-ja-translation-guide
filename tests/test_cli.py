@@ -336,9 +336,26 @@ class ApplyTranslationsBlankTest(unittest.TestCase):
                 self.assertFalse(self.out.exists())
 
     def test_missing_po_file(self):
-        r = run_script(APPLY, str(self.tmp_dir / "missing.po"), "--blank")
+        r = run_script(APPLY, str(self.tmp_dir / "missing-fuzzy.po"), "--blank")
         self.assertEqual(r.returncode, 2)
-        self.assertIn("[ERROR]", r.stderr)
+        self.assertIn("ファイルが見つかりません", r.stderr)
+
+    def test_non_fuzzy_file_name_stops(self):
+        """翻訳済みの .po を渡すと正しい訳まで空になるので、-fuzzy.po 以外は受け付けない。"""
+        for name in ("ja-translated.po", "ja.po"):
+            with self.subTest(name=name):
+                po = self.tmp_dir / name
+                po.write_text(BLANK_HEADER + BLANK_BODY, encoding="utf-8")
+                r = run_script(APPLY, str(po), "--blank")
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("-fuzzy.po", r.stderr)
+                self.assertFalse(po.with_name(f"{po.stem}-blank.po").exists())
+
+    def test_fuzzy_file_name_is_case_insensitive(self):
+        po = self.tmp_dir / "Y-Fuzzy.PO"
+        po.write_text(BLANK_HEADER + BLANK_BODY, encoding="utf-8")
+        r = run_script(APPLY, str(po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_next_step_hint_enables_terminal_check(self):
         run_script(APPLY, str(self.po), "--blank")
