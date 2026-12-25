@@ -17,6 +17,7 @@ import html
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,12 @@ TRANSLATED = f"{STEM}-translated.po"
 BLANK = f"{STEM}-fuzzy-blank.po"
 GLOSSARY = f"{STEM}-glossary.csv"
 HAS_GIT = shutil.which("git") is not None
+
+
+def remove_readonly(function, path, _error) -> None:
+    """Windows では、git のオブジェクトが読み取り専用で消せないことがある。"""
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
 
 
 def q(value: str) -> str:
@@ -662,6 +669,48 @@ class UnimportedStopTest(FetchTestCase):
         self.assertIn("unimported", out)
 
 
+class AlreadyTranslatedTest(FetchTestCase):
+    """手元の訳と同じ訳がサイトの翻訳済みにあれば、Import し忘れではない。"""
+
+    def seed(self, name: str) -> None:
+        self.init_git()
+        self.fetch_ok()
+        self.local(name, po(entry("Old text", "直した訳")))
+        self.commit()
+        data = self.site.projects[PROJECT]
+        data.current = data.current + [entry("Old text", "直した訳")]
+        data.fuzzy = data.fuzzy + [entry("Another old", "別の古い訳")]
+
+    def test_same_translation_on_translated_does_not_stop(self):
+        for name in (FUZZY, BLANK):
+            with self.subTest(name=name):
+                if self.dir.exists():
+                    shutil.rmtree(self.dir, onerror=remove_readonly)
+                self.site.projects[PROJECT] = FakeProject()
+                self.site.requests.clear()
+                self.seed(name)
+                self.fetch_ok()
+                self.assertNotIn((PROJECT, "waiting"), self.site.requests)
+
+
+class WriteRootTest(FetchTestCase):
+    def test_missing_root_ends_with_write_error(self):
+        """存在しないドライブのように、ルートまで無いときも終わる。"""
+        blocker = self.root / "a file"
+        blocker.write_bytes(b"x")
+        calls = []
+
+        def exists(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) > 200:  # 終わらないときに、メモリを使い続けない
+                raise AssertionError("親をたどるのが終わらない")
+            return False
+
+        with mock.patch.object(Path, "exists", exists):
+            with self.assertRaises(fetch_po.WriteError):
+                fetch_po.write_files(blocker / "sub", [(blocker / "sub" / "a.po", b"")])
+
+
 class LocalTermsStopTest(FetchTestCase):
     def seed(self) -> None:
         self.init_git()
@@ -868,6 +917,26 @@ class WaitingFilterTest(FetchTestCase):
 
     def test_half_of_current_in_waiting(self):
         self.site.projects[PROJECT].waiting = [DEFAULT_CURRENT[0]]
+        self.site.projects[PROJECT].counts = {"waiting": 0}
+        out = self.assert_untouched(1)
+        self.assertIn("絞り込み", out)
+
+    def test_small_overlap_with_exact_count_passes(self):
+        self.site.projects[PROJECT].waiting = [DEFAULT_CURRENT[0], entry("Save changes", "変更を保存")]
+        self.fetch_ok()
+
+    def test_three_overlaps_fail_even_with_exact_count(self):
+        data = self.site.projects[PROJECT]
+        data.current = data.current + [entry("Open", "開く")]
+        data.waiting = list(data.current)
+        out = self.assert_untouched(1)
+        self.assertIn("絞り込み", out)
+
+    def test_unreadable_waiting_count_fails(self):
+        links = "".join(f"<a>{label} ({n})</a>" for label, n in (
+            ("Untranslated", 2), ("Fuzzy", 1), ("Translated", 2)))
+        self.site.overrides[(PROJECT, "counts")] = Response(body=links.encode("utf-8"))
+        self.site.projects[PROJECT].waiting = [DEFAULT_CURRENT[0]]
         out = self.assert_untouched(1)
         self.assertIn("絞り込み", out)
 
@@ -1026,19 +1095,32 @@ class FuzzyOverlapTest(FetchTestCase):
         data.current = data.current + [entry("Old text", "翻訳済みの訳")]
         self.fetch_ok()
 
-    def overlap_one_of(self, total: int) -> None:
+    def overlap(self, same: int, total: int) -> None:
         data = self.site.projects[PROJECT]
         data.fuzzy = [entry(f"Fuzzy {i}", "古い訳") for i in range(total)]
-        data.current = data.current + [data.fuzzy[0]]
+        data.current = data.current + data.fuzzy[:same]
 
     def test_quarter_of_same_translations_fails(self):
-        self.overlap_one_of(4)
+        self.overlap(3, 12)
         out = self.assert_untouched(1)
         self.assertIn("絞り込み", out)
 
     def test_less_than_quarter_passes(self):
-        self.overlap_one_of(5)
+        self.overlap(3, 13)
         self.fetch_ok()
+
+    def test_small_overlap_with_exact_counts_passes(self):
+        self.overlap(2, 4)
+        self.fetch_ok()
+
+    def test_small_overlap_with_count_gap_fails(self):
+        for counts in ({"fuzzy": 5}, {"current": 3}):
+            with self.subTest(counts=counts):
+                self.overlap(2, 4)
+                self.site.projects[PROJECT].current = DEFAULT_CURRENT + self.site.projects[PROJECT].fuzzy[:2]
+                self.site.projects[PROJECT].counts = counts
+                out = self.assert_untouched(1)
+                self.assertIn("絞り込み", out)
 
 
 class WriteTest(FetchTestCase):

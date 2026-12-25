@@ -25,7 +25,8 @@
                  手元の訳のうち、今回取った .po にも waiting にも同じ訳が無いものがあるとき、
                  手元の用語集に、サイトに同じ行が無いものがあるとき
                  (手元の -fuzzy.po は、原文が翻訳済みにあるものを除く)
-    unimported   Import し忘れの疑い(手元で訳した原文が、サイトでは未翻訳か fuzzy のまま)
+    unimported   Import し忘れの疑い(手元で訳した原文が、サイトでは未翻訳か fuzzy のまま。
+                 同じ訳が翻訳済みか waiting にあるものは除く)
     local-terms  手元の用語集にだけある原語がある
 
 終了コード:
@@ -118,6 +119,7 @@ class Project:
     glossary: SiteFile | None
     waiting: set[Entry] | None = None  # 必要になったときだけ waiting_entries() が取る
     shared_glossary: bool = False      # 用語集を、先に指定したプロジェクトの側で扱う
+    counts: dict[str, int] | None = None  # 翻訳ページの件数
 
     def files(self) -> list[SiteFile]:
         return [*self.po.values(), *([self.glossary] if self.glossary else [])]
@@ -310,14 +312,18 @@ def download_project(project: str, glossaries: dict[str, SiteFile | None]) -> Pr
     fuzzy = po["fuzzy"].entries
     current = set(po["current"].entries)
     overlap = sum(1 for entry in fuzzy if entry in current)
-    if fuzzy and overlap * 4 >= len(fuzzy):
+    # fuzzy が数件だと偶然の 1 件でも基準に届くので、重なりが 3 件未満で両方の件数がサイトの表示と
+    # ぴったり同じなら通す。両方を見るのは、片方の絞り込みだけが効かないと、そのファイルの件数しか
+    # ずれないため(翻訳済みの件数だけでは、fuzzy の側が効いていないことに気づけない)
+    exact = all(len(po[status].entries) == counts[status] for status in ("fuzzy", "current"))
+    if fuzzy and overlap * 4 >= len(fuzzy) and not (overlap < 3 and exact):
         raise FetchError(
             f"状態の絞り込みが効いていない(fuzzy {len(fuzzy)} 件のうち "
             f"{overlap} 件が同じ訳で翻訳済みにもある): {project}")
 
     # readme では用語集を取らない
     glossary = None if project.endswith("-readme") else find_glossary(project, glossaries)
-    return Project(project, po, glossary)
+    return Project(project, po, glossary, counts=counts)
 
 
 # ---------------------------------------------------------------------------
@@ -388,12 +394,15 @@ def git_restorable(path: Path) -> bool | None:
 def waiting_entries(project: Project) -> set[Entry]:
     """waiting の (原文, 訳)。どのファイルにも保存しない。1 プロジェクトで 1 回だけ取る。"""
     if project.waiting is None:
-        entries = set(fetch_po(project.name, "waiting")[2])
+        exported = fetch_po(project.name, "waiting")[2]
+        entries = set(exported)
         # 翻訳済みが waiting にも同じ訳で並ぶのは、絞り込みが効いていないとき。
-        # 別の訳が waiting にあるのは普通なので、原文だけでは比べない
+        # 別の訳が waiting にあるのは普通なので、原文だけでは比べない。
+        # 重なりが 3 件未満で、件数がサイトの表示とぴったり同じなら、偶然の一致とみなす
         current = project.po["current"].entries
         overlap = sum(1 for entry in current if entry in entries)
-        if current and overlap * 2 >= len(current):
+        exact = len(exported) == project.counts.get("waiting")
+        if current and overlap * 2 >= len(current) and not (overlap < 3 and exact):
             raise FetchError(
                 f"状態の絞り込みが効いていない(翻訳済み {len(current)} 件のうち "
                 f"{overlap} 件が同じ訳で waiting にもある): {project.name} waiting")
@@ -463,6 +472,8 @@ def check_unimported(project: Project, directory: Path, changed: list[Path]) -> 
     for status in ("untranslated", "fuzzy"):
         for key, strings in project.po[status].entries:
             remaining.setdefault(key, set()).add(strings)
+    # 同じ訳が翻訳済みにあれば、Import は済んでいる(写しの訳も同じ)
+    translated = set(project.po["current"].entries)
 
     fuzzy_path = directory / project.po["fuzzy"].name
     targets = [
@@ -485,6 +496,7 @@ def check_unimported(project: Project, directory: Path, changed: list[Path]) -> 
         left = [
             (key, strings) for key, strings in local
             if key in remaining and (is_blank or strings not in remaining[key])
+            and (key, strings) not in translated
         ]
         if left:
             suspects.append((path, left))
@@ -581,7 +593,8 @@ def write_files(directory: Path, writes: list[tuple[Path, bytes]]) -> None:
     """全部を一時ファイルに書いてから置き換える。途中で失敗したら元に戻す。"""
     missing: list[Path] = []
     parent = directory
-    while not parent.exists():
+    # 存在しないドライブではルートまで無いので、ルート(親が自分自身)で抜ける。失敗は mkdir が出す
+    while parent != parent.parent and not parent.exists():
         missing.append(parent)
         parent = parent.parent
 
