@@ -88,6 +88,7 @@ class HelpExitCodeTest(unittest.TestCase):
             "fix_spacing.py",
             "update_glossary.py",
             "package_skill.py",
+            "fetch_po.py",
         ):
             with self.subTest(script=name):
                 r = run_script(SCRIPTS_DIR / name, "--help")

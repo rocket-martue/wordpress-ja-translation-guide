@@ -1,0 +1,958 @@
+#!/usr/bin/env python3
+"""fetch_po.py のテスト。
+
+追加依存なし(標準ライブラリのみ)。
+
+    python -m unittest discover -s tests
+
+外部には接続しない。テスト内で 127.0.0.1 に translate.wordpress.org を模した
+サーバーを立て、fetch_po の接続先と待ち時間を差し替えて main() を呼ぶ。
+git を使うテストは、利用者の git 設定を読ませず、名前とメールはテスト用の値を渡す。
+git が無い環境では、そのテストだけスキップする。
+"""
+from __future__ import annotations
+
+import contextlib
+import html
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import fetch_po  # noqa: E402
+
+PROJECT = "wp-plugins/sample/stable"
+STEM = "wp-plugins-sample-stable-ja"
+README = "wp-plugins/sample/stable-readme"
+OTHER = "wp-themes/sample-theme"
+UNTRANSLATED = f"{STEM}-untranslated.po"
+FUZZY = f"{STEM}-fuzzy.po"
+TRANSLATED = f"{STEM}-translated.po"
+BLANK = f"{STEM}-fuzzy-blank.po"
+GLOSSARY = f"{STEM}-glossary.csv"
+HAS_GIT = shutil.which("git") is not None
+
+
+def q(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def entry(msgid: str, msgstr: str = "", ctxt: str | None = None, plural: str | None = None) -> str:
+    lines = ["#: src/sample.php:1"]
+    if ctxt is not None:
+        lines.append(f'msgctxt "{q(ctxt)}"')
+    lines.append(f'msgid "{q(msgid)}"')
+    if plural is None:
+        lines.append(f'msgstr "{q(msgstr)}"')
+    else:
+        lines.append(f'msgid_plural "{q(plural)}"')
+        lines.append(f'msgstr[0] "{q(msgstr)}"')
+    return "\n".join(lines) + "\n"
+
+
+def po(*entries: str, date: str = "2026-01-01 00:00:00+0000", generator: str = "GlotPress/4.1.0") -> bytes:
+    header = (
+        "# Translation of Sample in Japanese\n"
+        'msgid ""\n'
+        'msgstr ""\n'
+        f'"PO-Revision-Date: {date}\\n"\n'
+        '"Content-Type: text/plain; charset=UTF-8\\n"\n'
+        f'"X-Generator: {generator}\\n"\n'
+        '"Language: ja_JP\\n"\n'
+    )
+    return "\n".join([header, *entries]).encode("utf-8")
+
+
+def glossary_csv(*rows: tuple[str, str]) -> bytes:
+    text = "en,ja,pos,description\n" + "".join(f"{en},{ja},noun,\n" for en, ja in rows)
+    return text.encode("utf-8")
+
+
+DEFAULT_UNTRANSLATED = [entry("Save changes"), entry("Delete")]
+DEFAULT_FUZZY = [entry("Old text", "古い訳")]
+DEFAULT_CURRENT = [entry("Cancel", "キャンセル"), entry("Close", "閉じる")]
+
+
+@dataclass
+class FakeProject:
+    untranslated: list = field(default_factory=lambda: list(DEFAULT_UNTRANSLATED))
+    fuzzy: list = field(default_factory=lambda: list(DEFAULT_FUZZY))
+    current: list = field(default_factory=lambda: list(DEFAULT_CURRENT))
+    waiting: list = field(default_factory=list)
+    glossary: list | None = field(default_factory=lambda: [("block", "ブロック")])
+    counts: dict = field(default_factory=dict)  # 件数の上書き
+    broken: set = field(default_factory=set)    # 絞り込みが効かない状態名
+    date: str = "2026-01-01 00:00:00+0000"
+
+    def po(self, status: str) -> bytes:
+        if status in self.broken:
+            entries = self.current + self.fuzzy + self.waiting
+        else:
+            entries = getattr(self, status)
+        return po(*entries, date=self.date)
+
+
+@dataclass
+class Response:
+    status: int = 200
+    body: bytes = b""
+    filename: str | None = None
+    truncated: bool = False
+
+
+class FakeSite:
+    def __init__(self):
+        self.projects: dict[str, FakeProject] = {}
+        self.overrides: dict[tuple[str, str], Response] = {}
+        self.requests: list[tuple[str, str]] = []
+
+    def respond(self, path: str) -> Response:
+        parsed = urllib.parse.urlsplit(path)
+        project, _, rest = parsed.path.removeprefix("/projects/").partition("/ja/default/")
+        if rest == "":
+            kind = "counts"
+        elif rest == "export-translations/":
+            kind = urllib.parse.parse_qs(parsed.query)["filters[status]"][0]
+        else:
+            kind = "glossary"
+        self.requests.append((project, kind))
+        if (project, kind) in self.overrides:
+            return self.overrides[(project, kind)]
+        data = self.projects.get(project)
+        if data is None:
+            return Response(404, b"<html>not found</html>")
+        base = project.replace("/", "-") + "-ja"
+        if kind == "counts":
+            labels = {
+                "untranslated": "Untranslated", "fuzzy": "Fuzzy", "current": "Translated",
+                "waiting": "Waiting", "changesrequested": "Changes requested",
+            }
+            links = "".join(
+                f'<a href="#">{label}&nbsp;({data.counts.get(s, len(getattr(data, s, []))):,})</a>\n'
+                for s, label in labels.items()
+            )
+            return Response(body=f"<html>{links}</html>".encode("utf-8"))
+        if kind == "glossary":
+            if data.glossary is None:
+                return Response(404, html.escape("<no glossary>").encode("utf-8"))
+            return Response(body=glossary_csv(*data.glossary), filename=f"{base}-glossary.csv")
+        return Response(body=data.po(kind), filename=f"{base}.po")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        response = self.server.site.respond(self.path)
+        self.send_response(response.status)
+        if response.filename is not None:
+            self.send_header("Content-Disposition", f'attachment; filename="{response.filename}"')
+        length = len(response.body) + (100 if response.truncated else 0)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        self.wfile.write(response.body)
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class FetchTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        # 空白と日本語を含むパスでも動くことを、全部のテストで通す
+        self.dir = self.root / "翻訳 フォルダ"
+
+        self.site = FakeSite()
+        self.site.projects[PROJECT] = FakeProject()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.site = self.site
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        env = {
+            "no_proxy": "127.0.0.1",
+            "NO_PROXY": "127.0.0.1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": str(self.root.parent),
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            os.environ.pop(name, None)
+
+        for name, value in (
+            ("BASE_URL", f"http://127.0.0.1:{server.server_port}/projects"),
+            ("WAIT_SECONDS", 0),
+        ):
+            attr = mock.patch.object(fetch_po, name, value)
+            attr.start()
+            self.addCleanup(attr.stop)
+
+    # --- 実行と確認 ---
+
+    def run_main(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = fetch_po.main(list(args))
+            except SystemExit as error:
+                code = error.code
+        return code, out.getvalue()
+
+    def fetch(self, *extra: str, projects: tuple[str, ...] = (PROJECT,)) -> tuple[int, str]:
+        return self.run_main(*projects, "--dir", str(self.dir), *extra)
+
+    def fetch_ok(self, *extra: str, projects: tuple[str, ...] = (PROJECT,)) -> str:
+        code, out = self.fetch(*extra, projects=projects)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def snapshot(self) -> dict[str, bytes | None]:
+        result: dict[str, bytes | None] = {}
+        for path in sorted(self.root.rglob("*")):
+            rel = path.relative_to(self.root)
+            if ".git" in rel.parts:
+                continue
+            result[rel.as_posix()] = None if path.is_dir() else path.read_bytes()
+        return result
+
+    def assert_untouched(self, code_expected: int, *extra: str, projects: tuple[str, ...] = (PROJECT,)) -> str:
+        before = self.snapshot()
+        code, out = self.fetch(*extra, projects=projects)
+        self.assertEqual(code, code_expected, out)
+        self.assertEqual(self.snapshot(), before, out)
+        return out
+
+    def local(self, name: str, body: bytes) -> Path:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        path = self.dir / name
+        path.write_bytes(body)
+        return path
+
+    # --- git ---
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True)
+
+    def init_git(self) -> None:
+        if not HAS_GIT:
+            self.skipTest("git が無い")
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.git("init", "-q")
+
+    def commit(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "test")
+
+    def change_site(self) -> None:
+        """未翻訳・fuzzy・翻訳済み・用語集がすべて変わる更新を、サイト側に入れる。"""
+        data = self.site.projects[PROJECT]
+        data.untranslated = data.untranslated + [entry("New string")]
+        data.fuzzy = data.fuzzy + [entry("Another old", "別の古い訳")]
+        data.current = data.current + [entry("Open", "開く")]
+        data.glossary = data.glossary + [("theme", "テーマ")]
+
+
+class NormalTest(FetchTestCase):
+    def test_saves_three_states_and_glossary(self):
+        out = self.fetch_ok()
+        data = self.site.projects[PROJECT]
+        self.assertEqual(
+            sorted(p.name for p in self.dir.iterdir()),
+            sorted([UNTRANSLATED, FUZZY, TRANSLATED, GLOSSARY]),
+        )
+        self.assertEqual((self.dir / UNTRANSLATED).read_bytes(), data.po("untranslated"))
+        self.assertEqual((self.dir / FUZZY).read_bytes(), data.po("fuzzy"))
+        self.assertEqual((self.dir / TRANSLATED).read_bytes(), data.po("current"))
+        self.assertEqual((self.dir / GLOSSARY).read_bytes(), glossary_csv(*data.glossary))
+        self.assertIn("新規", out)
+        self.assertNotIn((PROJECT, "waiting"), self.site.requests)
+
+    def test_project_without_glossary(self):
+        self.site.projects[PROJECT].glossary = None
+        self.fetch_ok()
+        self.assertFalse((self.dir / GLOSSARY).exists())
+
+    def test_keeps_local_glossary_and_reports_when_site_has_none(self):
+        self.site.projects[PROJECT].glossary = None
+        path = self.local(GLOSSARY, glossary_csv(("block", "ブロック")))
+        out = self.fetch_ok()
+        self.assertEqual(path.read_bytes(), glossary_csv(("block", "ブロック")))
+        self.assertIn(GLOSSARY, out)
+
+    def test_readme_project_does_not_fetch_glossary(self):
+        self.site.projects[README] = FakeProject()
+        self.fetch_ok(projects=(PROJECT, README))
+        self.assertNotIn((README, "glossary"), self.site.requests)
+        self.assertEqual(len(list(self.dir.iterdir())), 7)
+
+    def test_empty_state_is_saved(self):
+        self.site.projects[PROJECT].fuzzy = []
+        self.fetch_ok()
+        self.assertEqual((self.dir / FUZZY).read_bytes(), po(date="2026-01-01 00:00:00+0000"))
+
+    def test_duplicate_projects_are_fetched_once(self):
+        self.fetch_ok(projects=(PROJECT, PROJECT + "/"))
+        self.assertEqual(self.site.requests.count((PROJECT, "counts")), 1)
+
+    def test_counts_writes_nothing(self):
+        self.site.projects[PROJECT].counts = {"waiting": 1234}
+        before = self.snapshot()
+        code, out = self.run_main(PROJECT, "--counts")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1234", out)
+        self.assertIn("Untranslated 2", out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.site.requests, [(PROJECT, "counts")])
+
+    def test_counts_with_dir_writes_nothing(self):
+        self.fetch_ok("--counts")
+        self.assertFalse(self.dir.exists())
+
+
+class ArgumentTest(FetchTestCase):
+    def test_dir_is_required(self):
+        code, out = self.run_main(PROJECT)
+        self.assertEqual(code, 2, out)
+
+    def test_bad_project_names(self):
+        for name in ("sample", "Wp-plugins/sample", "wp-plugins/../x", "./x", "wp-plugins//x",
+                     "wp-plugins/a b", "https://example.com/x"):
+            with self.subTest(name=name):
+                code, out = self.run_main(name, "--dir", str(self.dir))
+                self.assertEqual(code, 2, out)
+        self.assertEqual(self.site.requests, [])
+
+    def test_force_requires_reason(self):
+        code, out = self.fetch("--force")
+        self.assertEqual(code, 2, out)
+
+    def test_force_before_project_is_an_argument_error(self):
+        """--force の直後にプロジェクト名を書くと、理由とみなされて引数の間違いになる。"""
+        code, out = self.run_main("--dir", str(self.dir), "--force", "unsaved", PROJECT)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.site.requests, [])
+
+
+class FailureTest(FetchTestCase):
+    """取得と確認の失敗は終了コード 1 で、手元は何も変わらない。"""
+
+    def setUp(self):
+        super().setUp()
+        self.local(UNTRANSLATED, po(entry("Save changes", "手元の訳")))
+        self.local("memo.txt", b"memo")
+
+    def check(self, *extra: str, projects: tuple[str, ...] = (PROJECT,)) -> str:
+        out = self.assert_untouched(1, *extra, projects=projects)
+        self.assertIn("失敗", out)
+        return out
+
+    def test_404(self):
+        out = self.check(projects=("wp-plugins/nothing/stable",))
+        self.assertIn("/projects/wp-plugins/nothing/stable/ja/default/", out)
+        self.assertIn("contribution-workflow.md", out)
+
+    def test_500(self):
+        self.site.overrides[(PROJECT, "fuzzy")] = Response(500, b"error")
+        self.check()
+
+    def test_cannot_connect(self):
+        with mock.patch.object(fetch_po, "BASE_URL", "http://127.0.0.1:1/projects"):
+            out = self.check()
+        self.assertIn("http://127.0.0.1:1/projects/wp-plugins/sample/stable/ja/default/", out)
+
+    def test_truncated_response(self):
+        self.site.overrides[(PROJECT, "current")] = Response(
+            body=po(*DEFAULT_CURRENT), filename=f"{STEM}.po", truncated=True)
+        self.check()
+
+    def test_html_with_200(self):
+        for kind, filename in (
+            ("untranslated", f"{STEM}.po"),
+            ("fuzzy", None),
+            ("glossary", f"{STEM}-glossary.csv"),
+        ):
+            with self.subTest(kind=kind):
+                self.site.overrides = {(PROJECT, kind): Response(body=b"<html>msgid</html>", filename=filename)}
+                self.check()
+
+    def test_not_utf8(self):
+        self.site.overrides[(PROJECT, "current")] = Response(
+            body=po(*DEFAULT_CURRENT) + b'\nmsgid "a"\nmsgstr "\xff"\n', filename=f"{STEM}.po")
+        self.check()
+
+    def test_untranslated_filter_ignored(self):
+        self.site.projects[PROJECT].broken = {"untranslated"}
+        self.check()
+
+    def test_current_filter_ignored(self):
+        self.site.projects[PROJECT].broken = {"current"}
+        self.check()
+
+    def test_fuzzy_filter_ignored(self):
+        self.site.projects[PROJECT].broken = {"fuzzy"}
+        self.check()
+
+    def test_all_filters_ignored(self):
+        self.site.projects[PROJECT].broken = {"untranslated", "fuzzy", "current"}
+        self.check()
+
+    def test_large_count_gap(self):
+        for counts in ({"untranslated": 8}, {"current": 200}):
+            with self.subTest(counts=counts):
+                self.site.projects[PROJECT].counts = counts
+                self.check()
+
+    def test_counts_unreadable(self):
+        self.site.overrides[(PROJECT, "counts")] = Response(body=b"<html>no counts</html>")
+        self.check()
+        code, out = self.run_main(PROJECT, "--counts")
+        self.assertEqual(code, 1, out)
+
+    def test_bad_filename(self):
+        for filename in (None, "../evil-ja.po", "sample.po", "a b-ja.po", f"{STEM}.php"):
+            with self.subTest(filename=filename):
+                self.site.overrides[(PROJECT, "untranslated")] = Response(
+                    body=po(*DEFAULT_UNTRANSLATED), filename=filename)
+                self.check()
+
+    def test_bad_glossary_filename(self):
+        self.site.overrides[(PROJECT, "glossary")] = Response(
+            body=glossary_csv(("a", "b")), filename="glossary.csv")
+        self.check()
+
+    def test_same_save_name_from_two_projects(self):
+        self.site.projects[OTHER] = FakeProject(glossary=None)
+        for status, entries in (("untranslated", DEFAULT_UNTRANSLATED), ("fuzzy", DEFAULT_FUZZY),
+                                ("current", DEFAULT_CURRENT)):
+            self.site.overrides[(OTHER, status)] = Response(body=po(*entries), filename=f"{STEM}.po")
+        self.check(projects=(PROJECT, OTHER))
+
+    def test_second_project_fails(self):
+        self.check(projects=(PROJECT, "wp-themes/nothing"))
+
+    def test_new_dir_is_not_created(self):
+        shutil.rmtree(self.dir)
+        self.check(projects=("wp-themes/nothing",))
+
+    def test_waiting_cannot_be_checked(self):
+        """Import し忘れの疑いを確かめる waiting が取れない・おかしいときは失敗。"""
+        for response in (
+            Response(500, b"error"),
+            Response(body=b"<html></html>", filename=f"{STEM}.po"),
+            Response(body=po(entry("Save changes")), filename=f"{STEM}.po"),
+        ):
+            with self.subTest(body=response.body[:20]):
+                self.site.overrides[(PROJECT, "waiting")] = response
+                self.check("--force", "unsaved")
+
+
+class UnsavedStopTest(FetchTestCase):
+    """git で元に戻せないファイルは、上書きしない。"""
+
+    def seed(self) -> None:
+        self.fetch_ok()
+        self.change_site()
+
+    def check_stop(self) -> str:
+        out = self.assert_untouched(3)
+        self.assertIn("unsaved", out)
+        self.assertIn("停止", out)
+        return out
+
+    def test_uncommitted(self):
+        self.init_git()
+        self.seed_committed_then_edit()
+        out = self.check_stop()
+        self.assertIn(TRANSLATED, out)
+
+    def seed_committed_then_edit(self) -> None:
+        self.fetch_ok()
+        self.commit()
+        self.change_site()
+        with (self.dir / TRANSLATED).open("ab") as f:
+            f.write(b"\n# local note\n")
+
+    def test_staged_only(self):
+        self.init_git()
+        self.seed_committed_then_edit()
+        self.git("add", "-A")
+        self.check_stop()
+
+    def test_untracked(self):
+        self.init_git()
+        self.seed()
+        self.check_stop()
+
+    def test_ignored(self):
+        self.init_git()
+        (self.dir / ".gitignore").write_text("*.po\n*.csv\n", encoding="utf-8")
+        self.commit()
+        self.seed()
+        self.check_stop()
+
+    def test_assume_unchanged(self):
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        self.git("update-index", "--assume-unchanged", TRANSLATED)
+        self.change_site()
+        self.check_stop()
+
+    def test_outside_git_with_local_only_translation(self):
+        self.seed()
+        self.local(TRANSLATED, po(*DEFAULT_CURRENT, entry("Mine", "手元だけ")))
+        out = self.check_stop()
+        self.assertIn("--dir", out)
+
+    def test_without_git_command(self):
+        self.seed()
+        self.local(TRANSLATED, po(*DEFAULT_CURRENT, entry("Mine", "手元だけ")))
+        with mock.patch.object(fetch_po, "GIT", "git-command-that-does-not-exist"):
+            self.check_stop()
+
+    def test_git_error(self):
+        self.seed()
+        self.local(TRANSLATED, po(*DEFAULT_CURRENT, entry("Mine", "手元だけ")))
+        (self.dir / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+        self.check_stop()
+
+    def test_outside_git_unreadable_local_file(self):
+        self.seed()
+        self.local(TRANSLATED, "msgid".encode("utf-16"))
+        self.check_stop()
+
+    def test_force_unsaved(self):
+        self.init_git()
+        self.seed()
+        out = self.fetch_ok("--force", "unsaved")
+        self.assertIn("更新", out)
+        self.assertEqual((self.dir / TRANSLATED).read_bytes(), self.site.projects[PROJECT].po("current"))
+
+
+class UnimportedStopTest(FetchTestCase):
+    """手元で訳してあるのに、サイトに残っているときは上書きしない。"""
+
+    def commit_local(self) -> None:
+        if HAS_GIT:
+            self.commit()
+
+    def seed(self, name: str, *entries: str) -> None:
+        """取得してコミットし、手元の 1 ファイルを訳した状態でコミットする。"""
+        self.init_git()
+        self.fetch_ok()
+        self.local(name, po(*entries))
+        self.commit()
+
+    def check_stop(self, name: str) -> str:
+        out = self.assert_untouched(3)
+        self.assertIn("unimported", out)
+        self.assertIn(name, out)
+        self.assertIn((PROJECT, "waiting"), self.site.requests)
+        return out
+
+    def test_committed_untranslated_not_imported(self):
+        self.seed(UNTRANSLATED, entry("Save changes", "変更を保存"), entry("Delete"))
+        out = self.check_stop(UNTRANSLATED)
+        self.assertIn("1 件", out)
+        self.assertIn("Save changes", out)
+
+    def test_fuzzy_not_imported(self):
+        self.seed(FUZZY, entry("Old text", "新しい訳"))
+        out = self.check_stop(FUZZY)
+        self.assertIn("ほかの人", out)
+
+    def test_blank_not_imported_even_if_same_translation(self):
+        """古い訳をそのまま採用した写しも、サイトに残っていれば止まる。"""
+        self.seed(BLANK, entry("Old text", "古い訳"))
+        self.change_site()
+        self.check_stop(BLANK)
+
+    def test_blank_is_not_checked_when_fuzzy_is_unchanged(self):
+        self.seed(BLANK, entry("Old text", "直した訳"))
+        out = self.fetch_ok()
+        self.assertIn("変更なし", out)
+
+    def test_blank_is_not_touched_and_reported(self):
+        self.seed(BLANK, entry("Old text", "直した訳"))
+        data = self.site.projects[PROJECT]
+        data.fuzzy = [entry("Another old", "別の古い訳")]
+        data.current = data.current + [entry("Old text", "直した訳")]
+        before = (self.dir / BLANK).read_bytes()
+        out = self.fetch_ok()
+        self.assertEqual((self.dir / BLANK).read_bytes(), before)
+        self.assertIn(BLANK, out)
+
+    def test_msgctxt_is_distinguished(self):
+        data = self.site.projects[PROJECT]
+        data.untranslated = [entry("Name", ctxt="link"), entry("Name", ctxt="user")]
+        self.seed(UNTRANSLATED, entry("Name", "名称", ctxt="link"), entry("Name", ctxt="user"))
+        out = self.check_stop(UNTRANSLATED)
+        self.assertIn("1 件", out)
+
+    def test_msgctxt_imported_one_does_not_stop(self):
+        data = self.site.projects[PROJECT]
+        data.untranslated = [entry("Name", ctxt="link"), entry("Name", ctxt="user")]
+        self.seed(UNTRANSLATED, entry("Name", "名称", ctxt="link"), entry("Name", ctxt="user"))
+        data.untranslated = [entry("Name", ctxt="user")]
+        data.current = data.current + [entry("Name", "名称", ctxt="link")]
+        self.fetch_ok()
+
+    def test_plural_not_imported(self):
+        data = self.site.projects[PROJECT]
+        data.untranslated = [entry("%d item", plural="%d items")]
+        self.seed(UNTRANSLATED, entry("%d item", "%d件", plural="%d items"))
+        self.check_stop(UNTRANSLATED)
+
+    def test_waiting_with_same_translation_does_not_stop(self):
+        data = self.site.projects[PROJECT]
+        self.seed(FUZZY, entry("Old text", "新しい訳"))
+        data.waiting = [entry("Old text", "新しい訳")]
+        out = self.fetch_ok()
+        self.assertIn((PROJECT, "waiting"), self.site.requests)
+        self.assertNotIn("unimported", out)
+        self.assertFalse(any("waiting" in p.name for p in self.dir.iterdir()))
+
+    def test_waiting_with_same_translation_for_blank(self):
+        self.seed(BLANK, entry("Old text", "古い訳"))
+        self.change_site()
+        self.site.projects[PROJECT].waiting = [entry("Old text", "古い訳")]
+        self.fetch_ok()
+
+    def test_waiting_with_other_translation_stops(self):
+        self.seed(UNTRANSLATED, entry("Save changes", "変更を保存"))
+        self.site.projects[PROJECT].waiting = [entry("Save changes", "別の人の訳")]
+        self.check_stop(UNTRANSLATED)
+
+    def test_multiple_waiting_including_own(self):
+        self.seed(UNTRANSLATED, entry("Save changes", "変更を保存"))
+        self.site.projects[PROJECT].untranslated = [entry("Delete")]
+        self.site.projects[PROJECT].fuzzy = [entry("Save changes", "古い訳")]
+        self.site.projects[PROJECT].waiting = [
+            entry("Save changes", "別の人の訳"), entry("Save changes", "変更を保存")]
+        self.fetch_ok()
+
+    def test_force_unimported(self):
+        self.seed(UNTRANSLATED, entry("Save changes", "変更を保存"))
+        out = self.fetch_ok("--force", "unimported")
+        self.assertEqual((self.dir / UNTRANSLATED).read_bytes(), po(*DEFAULT_UNTRANSLATED))
+        self.assertIn("unimported", out)
+
+
+class LocalTermsStopTest(FetchTestCase):
+    def seed(self) -> None:
+        self.init_git()
+        self.fetch_ok()
+        self.local(GLOSSARY, glossary_csv(("block", "ブロック"), ("pattern", "パターン")))
+        self.commit()
+
+    def test_local_only_term_stops(self):
+        self.seed()
+        out = self.assert_untouched(3)
+        self.assertIn("local-terms", out)
+        self.assertIn("pattern", out)
+
+    def test_translation_difference_only_does_not_stop(self):
+        self.seed()
+        self.local(GLOSSARY, glossary_csv(("Block", "別の訳")))
+        self.commit()
+        self.fetch_ok()
+
+    def test_force_passes_only_named_reasons(self):
+        self.seed()
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+        # 未コミット(unsaved)・Import し忘れ(unimported)・手元だけの語(local-terms)の 3 つが当たる
+        out = self.assert_untouched(3, "--force", "local-terms")
+        self.assertIn("unimported", out)
+        self.assert_untouched(3, "--force", "unsaved", "unimported")
+        self.assert_untouched(3, "--force", "unsaved", "--force", "local-terms")
+        self.fetch_ok("--force", "unsaved", "unimported", "local-terms")
+
+
+class NoStopTest(FetchTestCase):
+    def test_committed_files_are_updated(self):
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        self.change_site()
+        out = self.fetch_ok()
+        self.assertIn("更新", out)
+        self.assertEqual((self.dir / FUZZY).read_bytes(), self.site.projects[PROJECT].po("fuzzy"))
+
+    def test_dir_inside_another_repository(self):
+        """--dir が、上の階層にあるリポジトリの中でも、コミット済みなら更新できる。"""
+        if not HAS_GIT:
+            self.skipTest("git が無い")
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        self.fetch_ok()
+        self.commit()
+        self.change_site()
+        self.fetch_ok()
+
+    def test_same_content_ends_without_change(self):
+        """未追跡のままでも、中身が同じなら止まらない。"""
+        self.fetch_ok()
+        before = self.snapshot()
+        out = self.fetch_ok()
+        self.assertIn("変更なし", out)
+        self.assertNotIn("更新", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_header_date_and_line_endings_differ(self):
+        if HAS_GIT:
+            self.init_git()
+        self.fetch_ok()
+        path = self.dir / TRANSLATED
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.site.projects[PROJECT].date = "2026-02-02 00:00:00+0000"
+        before = self.snapshot()
+        out = self.fetch_ok()
+        self.assertNotIn("更新", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_outside_git_without_local_only_translation(self):
+        self.fetch_ok()
+        self.change_site()
+        self.fetch_ok()
+        self.assertEqual((self.dir / TRANSLATED).read_bytes(), self.site.projects[PROJECT].po("current"))
+
+    def test_small_count_gap(self):
+        self.site.projects[PROJECT].counts = {"untranslated": 7, "current": 1}
+        out = self.fetch_ok()
+        self.assertIn("注意", out)
+
+    def test_count_gap_within_five_percent(self):
+        data = self.site.projects[PROJECT]
+        data.current = [entry(f"String {i}", "訳") for i in range(190)]
+        data.counts = {"current": 200}
+        self.fetch_ok()
+
+
+class EntryOrderTest(FetchTestCase):
+    """サイトは、取るたびにエントリーの順番が変わることがある。"""
+
+    def reorder_site(self) -> None:
+        data = self.site.projects[PROJECT]
+        data.untranslated = list(reversed(data.untranslated))
+        data.current = list(reversed(data.current))
+
+    def test_order_only_difference_is_not_a_change(self):
+        self.fetch_ok()
+        self.reorder_site()
+        before = self.snapshot()
+        out = self.fetch_ok()
+        self.assertNotIn("更新", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_order_only_difference_with_crlf(self):
+        self.fetch_ok()
+        path = self.dir / TRANSLATED
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.reorder_site()
+        out = self.fetch_ok()
+        self.assertNotIn("更新", out)
+
+    def test_number_of_same_blocks_is_distinguished(self):
+        self.fetch_ok()
+        self.local(TRANSLATED, po(*DEFAULT_CURRENT, DEFAULT_CURRENT[0]))
+        out = self.fetch_ok()
+        self.assertIn(f"更新\t2 件\t{TRANSLATED}", out)
+
+
+class OutsideGitWaitingTest(FetchTestCase):
+    """git で確かめられないとき、waiting にある訳は「サイトに無い訳」にしない。"""
+
+    def seed(self) -> None:
+        self.fetch_ok()
+        self.local(TRANSLATED, po(*DEFAULT_CURRENT, entry("Mine", "送った訳")))
+        self.change_site()
+
+    def test_translation_in_waiting_does_not_stop(self):
+        self.seed()
+        self.site.projects[PROJECT].waiting = [entry("Mine", "送った訳")]
+        self.fetch_ok()
+        self.assertEqual(self.site.requests.count((PROJECT, "waiting")), 1)
+
+    def test_other_translation_in_waiting_stops(self):
+        self.seed()
+        self.site.projects[PROJECT].waiting = [entry("Mine", "別の訳")]
+        out = self.assert_untouched(3)
+        self.assertIn("unsaved", out)
+
+    def test_waiting_is_fetched_once_for_both_checks(self):
+        self.seed()
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+        self.site.projects[PROJECT].waiting = [
+            entry("Mine", "送った訳"), entry("Save changes", "変更を保存")]
+        self.fetch_ok()
+        self.assertEqual(self.site.requests.count((PROJECT, "waiting")), 1)
+
+    def test_waiting_failure(self):
+        self.seed()
+        self.site.overrides[(PROJECT, "waiting")] = Response(500, b"error")
+        out = self.assert_untouched(1)
+        self.assertIn("失敗", out)
+
+    def test_waiting_is_not_fetched_without_suspects(self):
+        self.fetch_ok()
+        self.change_site()
+        self.fetch_ok()
+        self.assertNotIn((PROJECT, "waiting"), self.site.requests)
+
+
+class OutsideGitGlossaryTest(FetchTestCase):
+    """git で確かめられないとき、用語集の手元で直した行は失わない。"""
+
+    def seed(self, row: tuple[str, str]) -> None:
+        self.fetch_ok()
+        self.local(GLOSSARY, glossary_csv(row))
+
+    def test_edited_translation_stops(self):
+        self.seed(("block", "手元で直した訳"))
+        out = self.assert_untouched(3)
+        self.assertIn("[unsaved]", out)
+        self.assertIn(GLOSSARY, out)
+        self.fetch_ok("--force", "unsaved")
+
+    def test_edited_description_stops(self):
+        self.fetch_ok()
+        self.local(GLOSSARY, "en,ja,pos,description\nblock,ブロック,noun,手元のメモ\n".encode("utf-8"))
+        self.assertIn("[unsaved]", self.assert_untouched(3))
+
+    def test_rows_that_are_all_on_site_do_not_stop(self):
+        self.fetch_ok()
+        self.change_site()
+        self.fetch_ok()
+
+    def test_unreadable_glossary_stops(self):
+        self.fetch_ok()
+        self.local(GLOSSARY, "en,ja\n".encode("utf-16"))
+        self.assertIn("[unsaved]", self.assert_untouched(3))
+
+
+class WaitingFilterTest(FetchTestCase):
+    """waiting の絞り込みが効いていないときは、除外に使わずに失敗にする。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fetch_ok()
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+
+    def test_waiting_filter_ignored(self):
+        self.site.projects[PROJECT].broken = {"waiting"}
+        out = self.assert_untouched(1)
+        self.assertIn("絞り込み", out)
+
+    def test_half_of_current_in_waiting(self):
+        self.site.projects[PROJECT].waiting = [DEFAULT_CURRENT[0]]
+        out = self.assert_untouched(1)
+        self.assertIn("絞り込み", out)
+
+    def test_other_translations_of_current_are_normal(self):
+        self.site.projects[PROJECT].waiting = [
+            entry("Cancel", "中止"), entry("Close", "終了"), entry("Save changes", "変更を保存")]
+        self.fetch_ok()
+
+    def test_not_checked_without_current(self):
+        (self.dir / TRANSLATED).unlink()  # 手元の翻訳済みは、サイトに無い訳になるので置かない
+        self.site.projects[PROJECT].current = []
+        self.site.projects[PROJECT].waiting = [entry("Save changes", "変更を保存")]
+        self.fetch_ok()
+
+
+class TooManyRequestsTest(FetchTestCase):
+    def test_429_is_explained_and_not_retried(self):
+        for kind in ("counts", "fuzzy", "glossary"):
+            with self.subTest(kind=kind):
+                self.site.overrides = {(PROJECT, kind): Response(429, b"slow down")}
+                self.site.requests.clear()
+                out = self.assert_untouched(1)
+                self.assertIn("アクセスが多すぎる", out)
+                self.assertIn("時間をおいて", out)
+                self.assertEqual(self.site.requests.count((PROJECT, kind)), 1)
+
+
+class WriteTest(FetchTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        self.change_site()
+
+    def failing_replace(self, error: BaseException, at: int = 2):
+        real = os.replace
+        calls = []
+
+        def replace(source, target):
+            calls.append(target)
+            if len(calls) == at:
+                raise error
+            real(source, target)
+
+        return mock.patch.object(fetch_po.os, "replace", replace)
+
+    def test_restores_when_second_replace_fails(self):
+        with self.failing_replace(PermissionError("locked")):
+            out = self.assert_untouched(1)
+        self.assertIn("失敗", out)
+
+    def test_restores_on_keyboard_interrupt(self):
+        with self.failing_replace(KeyboardInterrupt()):
+            self.assert_untouched(1)
+
+    def test_removes_new_files(self):
+        (self.dir / UNTRANSLATED).unlink()
+        with self.failing_replace(PermissionError("locked"), at=3):
+            self.assert_untouched(1)
+
+    def test_removes_new_dir(self):
+        parent = self.dir / "new" / "deeper"
+        before = self.snapshot()
+        with self.failing_replace(PermissionError("locked")):
+            code, out = self.run_main(PROJECT, "--dir", str(parent))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_reports_files_that_cannot_be_restored(self):
+        real = os.replace
+        calls = []
+
+        def replace(source, target):
+            calls.append(target)
+            if len(calls) >= 2:
+                raise PermissionError("locked")
+            real(source, target)
+
+        with mock.patch.object(fetch_po.os, "replace", replace):
+            code, out = self.fetch()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"戻せなかったファイル: {Path(calls[0]).name}", out)
+        self.assertEqual(list(self.dir.glob("*.tmp")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
