@@ -78,6 +78,16 @@ from pathlib import Path
 # そのまま使う(apply_translations.py と同じ許容ルールなので、ここで通れば apply でも通る)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_po as vp  # noqa: E402
+# 終端記号の判定は validate_po.py(--check-terminal)と共有する
+from validate_po import (  # noqa: E402, F401
+    HOLD_RE,
+    TERM_RUN_RE,
+    TRAILING_TAG_RE,
+    ellipsis_units,
+    run_len,
+    strip_trailing_tags,
+    terminal_reason,
+)
 from po_chunk import (  # noqa: E402
     DEFAULT_MAX_CHARS,
     DEFAULT_SIZE,
@@ -94,7 +104,6 @@ from po_chunk import (  # noqa: E402
     write_chunk,
 )
 
-HOLD_RE = re.compile(r"\s*\[要確認[^\]]*\]")
 FULLWIDTH_RE = re.compile(r"[！？（）：；]")
 # タグ名に `_` を許す。一部のプラグインには `<custom_icon />` や `<settings_page_link/>` の
 # ような擬似タグが実在し、除外すると原文・訳文の両方でトークンが 0 個になって
@@ -104,8 +113,6 @@ ATTR_RE = re.compile(r"""([A-Za-z_:][-A-Za-z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^
 PH_NUM_RE = re.compile(r"%(\d+)\$")
 TRANSLATABLE_ATTRS = frozenset("title alt aria-label placeholder value label".split())
 VOID_TAGS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
-TRAILING_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>\s*$")
-TERM_RUN_RE = re.compile(r"[!?]+$")   # 末尾の `!` `?` の連続(`!!!` を `!` に減らさせない)
 DRAFT_RE = re.compile(r"^translations_(rework_\d+|\d+)(?:_\d+)?\.json$")
 # 並べ替え用に「rework か / チャンク番号 / 再投入の回数」へ分解する
 DRAFT_PARTS_RE = re.compile(r"^translations_(rework_)?(\d+)(?:_(\d+))?\.json$")
@@ -124,86 +131,6 @@ for _stream in (sys.stdout, sys.stderr):
 # ---------------------------------------------------------------------------
 # ドラフト段階の機械チェック
 # ---------------------------------------------------------------------------
-
-def strip_trailing_tags(s: str) -> str:
-    """末尾のタグ(</strong> や <br> など)を剥がす。タグの手前にある終端記号を判定するため。"""
-    s = s.rstrip()
-    while True:
-        m = TRAILING_TAG_RE.search(s)
-        if not m:
-            return s
-        s = s[: m.start()].rstrip()
-
-
-def run_len(s: str, ch: str) -> int:
-    """末尾に ch が何個連続しているか。終端記号を「1 個だけ」に保つために使う。"""
-    n = 0
-    while s.endswith(ch):
-        n += 1
-        s = s[: -len(ch)]
-    return n
-
-
-def ellipsis_units(s: str) -> int:
-    """末尾の省略記号の個数。`...` と `…` は同じ 1 個として数える。
-
-    個数まで見ないと、原文 `Loading...`(1 個)に対して訳文「読み込み中……」(2 個)が通る。
-    """
-    t = s.replace("...", "…")
-    n = 0
-    while t.endswith("…"):
-        n += 1
-        t = t[:-1]
-    return n
-
-
-def terminal_reason(msgid: str, msgstr: str) -> str | None:
-    """終端記号は原文にあるものだけを写す。
-
-    根拠(いずれも公式スタイルガイド由来。references/ の該当節):
-    - word-choice-rules.md 2-8「句読点の有無は原文に合わせる」 → 原文の `.` は「。」、原文に無ければ付けない
-    - notation-rules.md 1-2「疑問符・感嘆符は半角」+ 1-4「半角文字と全角文字の間にスペース」 → `!` `?` は半角のまま、直前に半角スペース
-    - notation-rules.md 1-4「コロン記号 (:) の前にはスペースを入れない」 → `:` は半角のまま写す
-    """
-    s = strip_trailing_tags(msgid)
-    t = strip_trailing_tags(msgstr)
-    if not s or not t:
-        return None
-    if s.endswith(("...", "…")):
-        want, got = ellipsis_units(s), ellipsis_units(t)
-        if got == want:
-            return None
-        return ("TERMINAL: 原文の末尾の省略記号は %d 個 → 訳文も同じ数の「…」で終える(訳文は %d 個)"
-                % (want, got))
-    last = s[-1]
-    if last == ".":
-        # 連続の長さまで見る。`endswith` だけだと原文の `.` 1 個に対して `。。` が通る
-        if run_len(t, "。") == 1:
-            return None
-        return "TERMINAL: 原文が '.' で終わる → 訳文は「。」1 つで終える"
-    if last in "!?":
-        # 1 文字ではなく連続で比べる。`Deletes them all !!!` を「削除します !」にすると
-        # 原文の終端記号を減らしたことになる
-        run = TERM_RUN_RE.search(s).group()
-        m = TERM_RUN_RE.search(t)
-        if m is None or m.group() != run:
-            return "TERMINAL: 原文が '%s' で終わる → 訳文も半角 '%s' で終える(直前に半角スペース)" % (run, run)
-        prev = t[: m.start()][-1:]
-        if prev == " " or (prev.isascii() and prev.isalnum()):
-            return None  # 半角スペース、または半角英数字の直後ならそのまま(記号の直後は不可)
-        return "TERMINAL: 日本語の直後の '%s' は直前に半角スペースを入れる" % run
-    if last == ":":
-        if run_len(t, ":") == run_len(s, ":"):
-            return None
-        return "TERMINAL: 原文が ':' で終わる → 訳文も同じ数の半角 ':' で終える"
-    if last in ")\"'>*]}」』":
-        return None  # 閉じ括弧・引用符で終わる原文は判定しない
-    # `…` も終端記号として扱う。上で原文末尾の `…` を特別扱いしている以上、原文に無い
-    # 省略記号を訳文が足すのも「終端記号は原文にあるものだけ」の規則に反する
-    if t[-1] in "。.!?:…":
-        return "TERMINAL: 原文に終端記号が無い → 訳文の末尾 '%s' を外す" % t[-1]
-    return None
-
 
 def _attr_key(attrs: str) -> str:
     """属性を「名前=値」に正規化して並べる。
