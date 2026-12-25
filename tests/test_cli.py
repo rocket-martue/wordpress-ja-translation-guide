@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -196,6 +197,154 @@ class ApplyTranslationsArgsTest(unittest.TestCase):
         r = run_script(APPLY, str(self.tmp_dir / "missing.po"), "--list")
         self.assertEqual(r.returncode, 2)
         self.assertIn("[ERROR]", r.stderr)
+
+
+BLANK_HEADER = '''msgid ""
+msgstr ""
+"Project-Id-Version: test 1.0\\n"
+"Content-Type: text/plain; charset=UTF-8\\n"
+'''
+
+# 単数・折り返し・複数行 msgid・複数形・msgctxt・obsolete
+BLANK_BODY = '''
+#: src/a.php:1
+msgid "Save"
+msgstr "保存"
+
+msgid ""
+"A long sentence "
+"on two lines."
+msgstr ""
+"二行に分かれた"
+"長い文です。"
+
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d件の項目"
+msgstr[1] ""
+"%d件の項目"
+
+msgctxt "verb"
+msgid "Post"
+msgstr "投稿する"
+msgctxt "noun"
+msgid "Post"
+msgstr "投稿"
+
+#~ msgid "Old"
+#~ msgstr "古い"
+'''
+
+BLANKED_BODY = '''
+#: src/a.php:1
+msgid "Save"
+msgstr ""
+
+msgid ""
+"A long sentence "
+"on two lines."
+msgstr ""
+
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "verb"
+msgid "Post"
+msgstr ""
+msgctxt "noun"
+msgid "Post"
+msgstr ""
+
+#~ msgid "Old"
+#~ msgstr "古い"
+'''
+
+
+class ApplyTranslationsBlankTest(unittest.TestCase):
+    """--blank は -fuzzy.po の訳を空にした写しを作る (Issue #47)。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp_dir = Path(tmp.name)
+        self.po = self.tmp_dir / "x-fuzzy.po"
+        self.out = self.tmp_dir / "x-fuzzy-blank.po"
+        self.po.write_text(BLANK_HEADER + BLANK_BODY, encoding="utf-8")
+
+    def test_blank_copy(self):
+        before = self.po.read_bytes()
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.po.read_bytes(), before)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), BLANK_HEADER + BLANKED_BODY)
+        r = run_script(APPLY, str(self.out), "--list")
+        self.assertIn("全 5 件", r.stdout)
+
+    def test_apply_to_blank_copy(self):
+        run_script(APPLY, str(self.po), "--blank")
+        payload = json.dumps({"0": {"msgid": "Save", "msgstr": "保存する"}}, ensure_ascii=False)
+        r = run_script(APPLY, str(self.out), payload)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('msgstr "保存する"', self.out.read_text(encoding="utf-8"))
+
+    def test_crlf_and_bom_follow_apply(self):
+        """改行と BOM は、訳の書き込み(apply)と同じ扱いになる。"""
+        data = b"\xef\xbb\xbf# comment\r\n" + (BLANK_HEADER + BLANK_BODY).replace("\n", "\r\n").encode("utf-8")
+        self.po.write_bytes(data)
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        expected = ("\ufeff# comment\n" + BLANK_HEADER + BLANKED_BODY).replace("\n", os.linesep)
+        self.assertEqual(self.out.read_bytes(), expected.encode("utf-8"))
+
+    def test_existing_output_is_not_overwritten(self):
+        self.out.write_text("keep", encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "keep")
+
+    def test_fuzzy_flag_stops(self):
+        self.po.write_text(
+            BLANK_HEADER + BLANK_BODY + '\n#, php-format, fuzzy\nmsgid "%d x"\nmsgstr "%d個"\n',
+            encoding="utf-8",
+        )
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("fuzzy", r.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_fuzzy_header_alone_is_allowed(self):
+        self.po.write_text("#, fuzzy\n" + BLANK_HEADER + BLANK_BODY, encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_mismatch_with_original_entries_stops(self):
+        """msgstr の無いエントリーは写しの未翻訳一覧に出ないので、書かずに止まる。"""
+        self.po.write_text(BLANK_HEADER + BLANK_BODY + '\nmsgid "No msgstr"\n', encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("[ERROR]", r.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_conflicting_arguments(self):
+        for extra in (["--list"], ["--start", "0"], ["--count", "1"], ["t.json"]):
+            with self.subTest(extra=extra):
+                r = run_script(APPLY, str(self.po), "--blank", *extra)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("--blank", r.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_missing_po_file(self):
+        r = run_script(APPLY, str(self.tmp_dir / "missing.po"), "--blank")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("[ERROR]", r.stderr)
+
+    def test_next_step_hint_enables_terminal_check(self):
+        run_script(APPLY, str(self.po), "--blank")
+        payload = json.dumps({"0": {"msgid": "Save", "msgstr": "保存"}}, ensure_ascii=False)
+        r = run_script(APPLY, str(self.out), payload)
+        self.assertIn("--check-terminal", r.stdout)
 
 
 if __name__ == "__main__":

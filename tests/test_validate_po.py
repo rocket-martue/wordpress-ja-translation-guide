@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """validate_po.py のチェック判定と CLI オプションのテスト。
 
-対象: NUM_SPACING 系の分類と --ignore (Issue #18, #43)、ELLIPSIS (Issue #16)。
+対象: NUM_SPACING 系の分類と --ignore (Issue #18, #43)、ELLIPSIS (Issue #16)、
+--check-terminal の TERMINAL (Issue #47)。
 
 追加依存なし(標準ライブラリの unittest / subprocess のみ)。
 
@@ -324,6 +325,135 @@ class ValidateCliTest(unittest.TestCase):
             for check in validate_po._CHECKS:
                 emitted.update(v.rule_id for v in check(entry, Path("dummy.po")))
         self.assertLessEqual(emitted, validate_po.KNOWN_RULE_IDS)
+
+
+def po_entry(msgid: str, msgstr: str) -> str:
+    """単数形エントリーの .po 断片。テスト用の値は引用符・改行を含まないこと。"""
+    return f'msgid "{msgid}"\nmsgstr "{msgstr}"\n\n'
+
+
+TERMINAL_HEADER = 'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\n'
+
+
+class TerminalCheckTest(unittest.TestCase):
+    """終端記号の検査は --check-terminal を付けたときだけ有効 (Issue #47)。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.po = Path(tmp.name) / "ja.po"
+
+    def run_validate(self, body: str, *args: str) -> subprocess.CompletedProcess[str]:
+        self.po.write_text(TERMINAL_HEADER + body, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(VALIDATE), str(self.po), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def assert_clean(self, body: str) -> None:
+        r = self.run_validate(body, "--check-terminal")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def assert_terminal(self, body: str) -> None:
+        r = self.run_validate(body, "--check-terminal")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("TERMINAL", r.stdout)
+        self.assertIn("合計 1 件の違反  (0 ERROR / 1 WARN)", r.stdout)
+
+    def test_off_by_default(self):
+        r = self.run_validate(po_entry("Saved.", "保存しました"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("TERMINAL", r.stdout)
+
+    def test_on_with_option(self):
+        self.assert_terminal(po_entry("Saved.", "保存しました"))
+        self.assert_clean(po_entry("Saved.", "保存しました。"))
+
+    def test_ignore_terminal(self):
+        body = po_entry("Saved.", "保存しました")
+        r = self.run_validate(body, "--check-terminal", "--ignore", "TERMINAL")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("TERMINAL  ", r.stdout)
+        # オプションなしでも既知のルールIDとして受け付ける
+        r = self.run_validate(body, "--ignore", "TERMINAL")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_errors_only_hides_terminal_warning(self):
+        r = self.run_validate(po_entry("Saved.", "保存しました"), "--check-terminal", "--errors-only")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("[WARN ]", r.stdout)
+
+    def test_untranslated_is_skipped(self):
+        self.assert_clean(po_entry("Saved.", ""))
+
+    def test_plural_is_judged_by_msgid_plural(self):
+        head = 'msgid "%d item selected"\nmsgid_plural "%d items selected."\n'
+        self.assert_clean(head + 'msgstr[0] "%d件の項目を選択しました。"\n')
+        self.assert_terminal(head + 'msgstr[0] "%d件の項目を選択しました"\n')
+
+    def test_hold_marker_is_stripped(self):
+        self.assert_clean(po_entry("Saved.", "保存しました。 [要確認: 保存/更新]"))
+        self.assert_terminal(po_entry("Saved.", "保存しました [要確認: 保存/更新]"))
+
+    def test_trailing_tags_are_stripped(self):
+        self.assert_clean(po_entry("<strong>Saved.</strong>", "<strong>保存しました。</strong>"))
+        self.assert_terminal(po_entry("Saved.<br />", "保存しました<br />"))
+
+    def test_endings_that_are_easy_to_misjudge(self):
+        """ドキュメントに書いた誤検出と、指摘しない文末を固定する(判定は変えない)。"""
+        clean = [
+            ("Loading&hellip;", "読み込み中&hellip;"),
+            ("Loading...", "読み込み中…"),
+            ("See the docs (PDF)", "ドキュメント (PDF) を参照。"),  # 閉じ括弧で終わる原文は判定しない
+        ]
+        for msgid, msgstr in clean:
+            with self.subTest(msgstr=msgstr):
+                self.assert_clean(po_entry(msgid, msgstr))
+        flagged = [
+            ("Try again!", "もう一度お試しください。"),   # 意訳
+            ("Posts, pages, etc.", "投稿や固定ページなど"),  # 略語のピリオド
+        ]
+        for msgid, msgstr in flagged:
+            with self.subTest(msgstr=msgstr):
+                self.assert_terminal(po_entry(msgid, msgstr))
+
+    def test_terminal_is_a_known_rule_with_table_rows(self):
+        """TERMINAL は _CHECKS に入らないので、既存の網羅テストでは拾えない。"""
+        self.assertIn("TERMINAL", validate_po.KNOWN_RULE_IDS)
+        for relpath in ("README.md", "references/contribution-workflow.md"):
+            with self.subTest(relpath=relpath):
+                text = (REPO_ROOT / relpath).read_text(encoding="utf-8")
+                self.assertRegex(text, r"(?m)^\|\s*`TERMINAL`\s*\|\s*WARN\s*\|")
+
+
+class SharedTerminalReasonTest(unittest.TestCase):
+    """po_collect.py は validate_po.py の判定をそのまま使う (Issue #47)。"""
+
+    def test_po_collect_reexports_the_same_functions(self):
+        import po_collect
+        for name in (
+            "terminal_reason", "strip_trailing_tags", "run_len", "ellipsis_units",
+            "TRAILING_TAG_RE", "TERM_RUN_RE", "HOLD_RE",
+        ):
+            with self.subTest(name=name):
+                self.assertIs(getattr(po_collect, name), getattr(validate_po, name))
+
+    def test_check_draft(self):
+        import po_collect
+
+        def reasons(msgid, msgstr, msgid_plural=""):
+            r, notes = po_collect.check_draft(validate_po, msgid, msgstr, msgid_plural)
+            return [x.split(":")[0] for x in r], [x.split(":")[0] for x in notes]
+
+        # 末尾タグの手前で判定する
+        self.assertEqual(reasons("<em>Saved.</em>", "<em>保存しました。</em>"), ([], []))
+        self.assertEqual(reasons("<em>Saved.</em>", "<em>保存しました</em>"), (["TERMINAL"], []))
+        # 複数形は msgid_plural で判定し、単数形との食い違いは注記だけ
+        self.assertEqual(
+            reasons("%d item.", "%d件の項目", "%d items"), ([], ["PLURAL_DIFF"]))
+        # [要確認] はマーカーを剥がしてから check_draft に渡る(po_collect の main と同じ形)
+        core = po_collect.HOLD_RE.sub("", "保存しました。 [要確認: 保存/更新]").strip()
+        self.assertEqual(reasons("Saved.", core), ([], []))
 
 
 class RuleTableDocsTest(unittest.TestCase):
