@@ -303,6 +303,22 @@ class ApplyTranslationsBlankTest(unittest.TestCase):
         r = run_script(APPLY, str(self.po), "--blank")
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.out.read_text(encoding="utf-8"), "keep")
+        self.assertIn("前回の写しなら、Import が済んだのを確かめてから消してください", r.stderr)
+
+    def test_no_entries_makes_no_copy(self):
+        self.po.write_text(BLANK_HEADER, encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("直すものがありません", r.stdout)
+        self.assertFalse(self.out.exists())
+
+    def test_no_entries_leaves_previous_copy(self):
+        self.po.write_text(BLANK_HEADER, encoding="utf-8")
+        self.out.write_text("keep", encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--blank")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("直すものがありません", r.stdout)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "keep")
 
     def test_fuzzy_flag_stops(self):
         self.po.write_text(

@@ -45,6 +45,7 @@
     付かず、訳が入っている)を直すためのもの。全エントリーの msgstr を空にした
     写しを {元の名前}-blank.po に作り、--list → apply のループに載せられるように
     する。元のファイルは変えない。出力先は選べず、既にあれば上書きしない。
+    翻訳エントリーが 0 件なら、写しを作らずに終了コード 0。
     受け付けるのはファイル名が -fuzzy.po で終わるものだけ(大文字小文字は
     問わない。翻訳済みの .po を渡すと、正しい訳まで空になるため)。
     #, fuzzy の付いたエントリーがあるファイルでは作らない(翻訳済みが混ざった
@@ -592,10 +593,6 @@ def cmd_blank(po_path: Path) -> int:
         return 2
 
     out_path = po_path.with_name(f"{po_path.stem}-blank{po_path.suffix}")
-    if out_path.exists():
-        print(f"[ERROR] 出力先が既にあるため上書きしません: {out_path}", file=sys.stderr)
-        return 2
-
     try:
         lines = _read_lines(po_path)
     except (OSError, UnicodeDecodeError) as e:
@@ -603,6 +600,18 @@ def cmd_blank(po_path: Path) -> int:
         return 2
 
     originals = validate_po.parse_po(''.join(lines).lstrip('\ufeff'))
+    if not originals:
+        print(f"直すものがありません(翻訳エントリーが 0 件です): {po_path}")
+        return 0
+
+    if out_path.exists():
+        print(
+            f"[ERROR] 出力先が既にあるため上書きしません: {out_path}\n"
+            f"  前回の写しなら、Import が済んだのを確かめてから消してください",
+            file=sys.stderr,
+        )
+        return 2
+
     fuzzy_count = sum(1 for e in originals if e.is_fuzzy)
     if fuzzy_count:
         print(

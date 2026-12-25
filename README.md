@@ -168,7 +168,7 @@ python scripts/validate_po.py --ignore NUM_SPACING_TOKEN path/to/ja.po
 
 ### fuzzy の直し: apply_translations.py --blank
 
-状態を fuzzy に絞ってエクスポートした `.po` は、`#, fuzzy` フラグが付かず訳が入っているため、`--list` に出ません。`--blank` は、訳を空にした写し(`x-fuzzy.po` なら同じディレクトリの `x-fuzzy-blank.po`)を作ります。受け付けるのはファイル名が `-fuzzy.po` で終わるものだけです(翻訳済みの `.po` を渡すと正しい訳まで空になるため)。元のファイルは変えず、出力先が既にある場合や、`#, fuzzy` の付いたエントリーがある場合は作りません。
+状態を fuzzy に絞ってエクスポートした `.po` は、`#, fuzzy` フラグが付かず訳が入っているため、`--list` に出ません。`--blank` は、訳を空にした写し(`x-fuzzy.po` なら同じディレクトリの `x-fuzzy-blank.po`)を作ります。受け付けるのはファイル名が `-fuzzy.po` で終わるものだけです(翻訳済みの `.po` を渡すと正しい訳まで空になるため)。元のファイルは変えず、出力先が既にある場合や、`#, fuzzy` の付いたエントリーがある場合は作りません。翻訳エントリーが 0 件のときは、何も作らずに終わります(終了コード 0)。
 
 ```bash
 python scripts/apply_translations.py path/to/x-fuzzy.po --blank
