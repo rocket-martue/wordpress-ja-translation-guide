@@ -1603,6 +1603,86 @@ class UnboundMsgstrTest(FetchTestCase):
                 self.assertIsNone(fetch_po.unreadable_line(body.decode("utf-8")))
 
 
+HEAD = "en,ja,pos,description\n"
+BROKEN_GLOSSARIES = {
+    "見出しが無い": "custom,独自の訳,noun,\nblock,ブロック,noun,\n",
+    "見出しの前に空行": "\ncustom,独自の訳,noun,\n",
+    "見出しの行に語が続く": "en,ja,pos,description,custom,独自の訳,noun,\nblock,ブロック,noun,\n",
+    "閉じ引用符が無い": HEAD + 'block,ブロック,noun,"\ncustom,独自の訳,noun,\n',
+    "離れた行の引用符で閉じる": HEAD + 'block,ブロック,noun,"\ncustom,独自の訳,noun,\nx,"y",noun,\n',
+    "1 行に 2 語": HEAD + "block,ブロック,noun,,custom,独自の訳,noun,\n",
+}
+
+
+class BrokenGlossaryTest(FetchTestCase):
+    """見出しが無い、行が飲み込まれるなど、手元だけの語が見えなくなる用語集は読めないものとする。"""
+
+    def test_outside_git_stops(self):
+        self.fetch_ok()
+        for label, text in BROKEN_GLOSSARIES.items():
+            with self.subTest(label=label):
+                self.local(GLOSSARY, text.encode("utf-8"))
+                out = self.assert_untouched(3)
+                for part in ("[unsaved]", "[local-terms]", "手元の用語集を読め", GLOSSARY):
+                    self.assertIn(part, out)
+
+    def test_committed_stops(self):
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        for label, text in BROKEN_GLOSSARIES.items():
+            with self.subTest(label=label):
+                self.local(GLOSSARY, text.encode("utf-8"))
+                self.commit()
+                out = self.assert_untouched(3)
+                self.assertIn("[local-terms]", out)
+                self.assertIn("手元の用語集を読めず", out)
+                self.assertNotIn("[unsaved]", out)
+
+    def check_passes(self, commit: bool):
+        if commit:
+            self.init_git()
+        self.fetch_ok()
+        valid = {
+            "0 バイト": b"",
+            "見出しだけ": HEAD.encode(),
+            "BOM と CRLF": b"\xef\xbb\xbf" + glossary_csv(("block", "ブロック")).replace(b"\n", b"\r\n"),
+            "末尾の空の列と空行": (HEAD + "block,ブロック,noun,,,\n\n").encode("utf-8"),
+        }
+        for label, body in valid.items():
+            with self.subTest(label=label):
+                self.local(GLOSSARY, body)
+                if commit:
+                    self.commit()
+                self.fetch_ok()
+
+    def test_quoted_newline_and_comma_are_readable(self):
+        body = (HEAD + 'block,ブロック,noun,"a, b\n""c"""\n').encode("utf-8")
+        self.assertEqual(fetch_po.glossary_rows(body), [("block", "ブロック", "noun", 'a, b\n"c"')])
+
+    def test_valid_local_passes_outside_git(self):
+        self.check_passes(commit=False)
+
+    def test_valid_local_passes_committed(self):
+        self.check_passes(commit=True)
+
+    def test_site_csv_with_backslash_quote(self):
+        # GlotPress は、バックスラッシュの直後でも引用符を重ねて出力する
+        body = (HEAD + 'block,ブロック,noun,"say \\""a, b, c, d, e\\"" here"\n').encode("utf-8")
+        self.site.overrides[(PROJECT, "glossary")] = Response(body=body, filename=f"{STEM}-glossary.csv")
+        self.fetch_ok()
+        self.assertEqual((self.dir / GLOSSARY).read_bytes(), body)
+
+    def test_broken_site_csv_fails(self):
+        self.fetch_ok()
+        self.change_site()
+        for label, text in BROKEN_GLOSSARIES.items():
+            with self.subTest(label=label):
+                self.site.overrides = {(PROJECT, "glossary"): Response(
+                    body=text.encode("utf-8"), filename=f"{STEM}-glossary.csv")}
+                self.assertIn("用語集の CSV", self.assert_untouched(1))
+
+
 class WriteTest(FetchTestCase):
     def setUp(self):
         super().setUp()

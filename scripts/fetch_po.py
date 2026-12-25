@@ -102,6 +102,8 @@ SUFFIXES = {"untranslated": "untranslated", "fuzzy": "fuzzy", "current": "transl
 COUNT_GAP_MIN = 5
 COUNT_GAP_PERCENT = 5
 FORCE_REASONS = ("unsaved", "unimported", "local-terms")
+# 用語集 CSV の見出し(2 列目はロケール)
+GLOSSARY_HEADER = "en,ja,pos,description"
 
 # (msgctxt, msgid, msgid_plural)
 Key = tuple[str, str, str]
@@ -110,6 +112,10 @@ Entry = tuple[Key, tuple[str, ...]]
 
 class FetchError(Exception):
     """取得または確認に失敗した。"""
+
+
+class NotGlossary(csv.Error):
+    """1 行目が用語集の見出しではない。"""
 
 
 class WriteError(Exception):
@@ -341,10 +347,12 @@ def download_glossary(project: str) -> SiteFile | None:
     if result is None:
         return None
     body, name = result
-    if not body.startswith(b"en,ja,pos,description"):
-        raise FetchError(f"用語集の CSV ではない内容が返った: {project}")
     try:
+        if not body:
+            raise NotGlossary("空")
         terms = glossary_terms(body)
+    except NotGlossary as error:
+        raise FetchError(f"用語集の CSV ではない内容が返った: {project}") from error
     except (UnicodeDecodeError, csv.Error) as error:
         raise FetchError(f"用語集の CSV を読めない: {project} ({error})") from error
     return SiteFile(safe_name(name, "-ja-glossary.csv"), body, len(terms), [])
@@ -537,9 +545,23 @@ def waiting_entries(project: Project) -> set[Entry]:
 
 
 def glossary_rows(body: bytes) -> list[tuple[str, ...]]:
-    """用語集 CSV の行(全列)。見出し行は除く。"""
-    rows = csv.reader(io.StringIO(body.decode("utf-8-sig"), newline=""))
-    return [tuple(row) for row in rows if row][1:]
+    """用語集 CSV の行(4 列まで)。見出し行は除く。空のファイルは 0 行。
+
+    行や語を黙って捨てないために、次は読めないものとする(csv.Error。手元とサイトの両方で使う)。
+        ・1 行目が見出しで始まらない(NotGlossary)。見出しの行に語が続くものも
+        ・閉じていない引用符(後ろの行が 1 つのセルに飲み込まれる)
+        ・5 列目より後ろに中身がある(改行が抜けて 2 語が 1 行になったもの)
+    """
+    text = body.decode("utf-8-sig")
+    if not text:
+        return []
+    if not text.startswith(GLOSSARY_HEADER):
+        raise NotGlossary("見出しの行が無い")
+
+    rows = [row for row in csv.reader(io.StringIO(text, newline=""), strict=True) if row]
+    if any(any(row[4:]) for row in rows):
+        raise csv.Error("列が多い行がある")
+    return [tuple(row[:4]) for row in rows[1:]]
 
 
 def check_unsaved(project: Project, changed: list[Path]) -> list[Problem]:
@@ -650,8 +672,7 @@ def check_unimported(project: Project, directory: Path, changed: list[Path]) -> 
 
 def glossary_terms(body: bytes) -> list[str]:
     """用語集 CSV の原語(1 列目)。見出し行は除く。"""
-    rows = csv.reader(io.StringIO(body.decode("utf-8-sig"), newline=""))
-    return [row[0].strip() for row in rows if row][1:]
+    return [row[0].strip() for row in glossary_rows(body)]
 
 
 def check_local_terms(project: Project, directory: Path, changed: list[Path]) -> list[Problem]:
