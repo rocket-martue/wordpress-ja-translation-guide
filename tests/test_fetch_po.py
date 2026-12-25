@@ -1436,6 +1436,62 @@ class BrokenLocalPoTest(FetchTestCase):
         self.assertIn(f"更新\t{len(data.current)} 件\t{TRANSLATED}", out)
 
 
+HTML_TAIL = b"\n<br />\n<b>Fatal error</b>: something went wrong\n"
+BARE_LINE = "Fatal error: something went wrong\n".encode("utf-8")
+
+
+class BrokenSitePoTest(FetchTestCase):
+    """サイトから取った .po に読めない行があれば、件数が合っていても保存しない。"""
+
+    def broken_bodies(self, entries: list) -> dict[str, bytes]:
+        return {
+            "後ろに HTML": po(*entries) + HTML_TAIL,
+            "途中に裸の行": po(entries[0]) + BARE_LINE + b"\n" + "\n".join(entries[1:]).encode("utf-8"),
+        }
+
+    def check(self, status: str, entries: list, *extra: str) -> None:
+        for label, body in self.broken_bodies(entries).items():
+            with self.subTest(status=status, label=label):
+                self.site.overrides = {(PROJECT, status): Response(body=body, filename=f"{STEM}.po")}
+                out = self.assert_untouched(1, *extra)
+                line = next(
+                    number for number, text in enumerate(body.split(b"\n"), 1)
+                    if text.startswith((b"<br", b"Fatal")))
+                self.assertIn(f"読めない行がある({line} 行目)", out)
+
+    def test_saved_states(self):
+        self.fetch_ok()
+        self.change_site()
+        data = self.site.projects[PROJECT]
+        for status in ("untranslated", "fuzzy", "current"):
+            self.check(status, getattr(data, status))
+
+    def test_waiting_with_option(self):
+        self.fetch_ok()
+        waiting = [entry("Save changes", "変更を保存"), entry("Delete", "削除")]
+        self.site.projects[PROJECT].waiting = waiting
+        self.check("waiting", waiting, "--waiting")
+
+    def test_waiting_fetched_on_demand(self):
+        self.fetch_ok()
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+        waiting = [entry("Save changes", "変更を保存"), entry("Delete", "削除")]
+        self.site.projects[PROJECT].waiting = waiting
+        self.check("waiting", waiting, "--force", "unsaved")
+
+    def test_valid_syntax_passes(self):
+        data = self.site.projects[PROJECT]
+        data.current = data.current + [
+            entry("%d item", "%d件", plural="%d items"),
+            '#. comment\nmsgctxt "long"\nmsgid ""\n"Long "\n"text"\nmsgstr ""\n"長い"\n"文"\n',
+            entry("Line\u2028separator", "行\u2028区切り"),
+        ]
+        body = po(*data.current, '#~ msgid "gone"\n#~ msgstr "消えた"\n')
+        self.site.overrides[(PROJECT, "current")] = Response(body=body, filename=f"{STEM}.po")
+        self.fetch_ok()
+        self.assertEqual((self.dir / TRANSLATED).read_bytes(), body)
+
+
 class WriteTest(FetchTestCase):
     def setUp(self):
         super().setUp()

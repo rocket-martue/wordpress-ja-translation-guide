@@ -259,11 +259,16 @@ def parse_po(text: str) -> tuple[str | None, list[Entry]]:
 def site_entries(body: bytes, label: str) -> list[Entry]:
     """サイトから取った内容が .po であることを確かめて、エントリーを返す。"""
     try:
-        header, entries = parse_po(body.decode("utf-8-sig"))
+        text = body.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise FetchError(f"UTF-8 で読めない内容が返った: {label}") from error
+    header, entries = parse_po(text)
     if header is None or "Content-Type: text/plain" not in header:
         raise FetchError(f".po ではない内容が返った: {label}")
+    # po_fields() は読めない行を飛ばすので、後ろにエラー文が付いた応答などは件数の確認を通ってしまう
+    number = unreadable_line(text)
+    if number is not None:
+        raise FetchError(f".po として読めない行がある({number} 行目): {label}")
     return entries
 
 
