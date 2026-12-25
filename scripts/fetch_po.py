@@ -229,33 +229,67 @@ def safe_name(name: str, ending: str) -> str:
 # .po
 # ---------------------------------------------------------------------------
 
-def parse_po(text: str) -> tuple[str | None, list[Entry]]:
-    """(ヘッダーの msgstr, エントリー) を返す。ヘッダーが無ければ None。廃止エントリー(#~)は除く。"""
+def parse_po(text: str) -> tuple[str | None, list[Entry], int | None]:
+    """(ヘッダーの msgstr, エントリー, 壊れている最初の行の番号) を返す。廃止エントリー(#~)は除く。
+
+    ヘッダーは先頭のエントリーだけで、無ければ None。壊れている行は、次のどれか。無ければ None。
+    訳(msgstr)を、原文と結びつかないまま黙って捨てないためのもの。
+        ・msgid の無い msgstr、msgstr の無い msgid、同じエントリーで重なる msgctxt / msgid
+        ・msgstr の並びが合わない(単数は msgstr が 1 つ、複数形は msgstr[0] から順)
+        ・先頭でないのに msgid が空で訳がある(msgctxt があるものは、先頭でも)
+    """
+    lines = po_chunk.vp.split_po_lines(text)
     header: str | None = None
     entries: list[Entry] = []
+    broken: int | None = None
     fields: dict[str, str] = {}
     strings: list[str] = []
+    numbers: list[int] = []  # msgstr の行番号
+    start = 0  # エントリーの最初のフィールドの行番号
+    repeated: int | None = None
+    first = True
 
     def flush() -> None:
-        nonlocal header, fields, strings
-        if strings and "msgid" in fields:
+        nonlocal header, broken, fields, strings, numbers, repeated, first
+        if not fields and not strings:
+            return
+        problem = repeated
+        if "msgid" not in fields or not strings:
+            problem = problem or (numbers[0] if numbers else start)
+        else:
+            plural = "msgid_plural" in fields
+            expected = [f"msgstr[{i}]" for i in range(len(strings))] if plural else ["msgstr"]
+            labels = [lines[number - 1].split()[0] for number in numbers]
+            if labels != expected:
+                wrong = next(i for i, label in enumerate(labels) if expected[i:i + 1] != [label])
+                problem = problem or numbers[wrong]
             if fields["msgid"]:
                 key = (fields.get("msgctxt", ""), fields["msgid"], fields.get("msgid_plural", ""))
                 entries.append((key, tuple(strings)))
-            elif "msgctxt" not in fields:
+            elif first and "msgctxt" not in fields and not plural:
                 header = strings[0]
-        fields, strings = {}, []
+            elif any(strings):
+                problem = problem or numbers[0]
+        broken = broken or problem
+        fields, strings, numbers, repeated, first = {}, [], [], None, False
 
-    for _lineno, kind, value in po_chunk.po_fields(text):
+    for number, kind, value in po_chunk.po_fields(text):
         # 空行が無くても、msgstr のあとのコメント・msgctxt・msgid は次のエントリー
         if kind == "blank" or (strings and kind in ("comment", "msgctxt", "msgid")):
             flush()
+        if kind in ("blank", "comment"):
+            continue
+        if not fields and not strings:
+            start = number
         if kind == "msgstr":
             strings.append(value)
-        elif kind not in ("blank", "comment"):
+            numbers.append(number)
+        else:
+            if kind in fields:
+                repeated = repeated or number
             fields[kind] = value
     flush()
-    return header, entries
+    return header, entries, broken
 
 
 def site_entries(body: bytes, label: str) -> list[Entry]:
@@ -264,7 +298,7 @@ def site_entries(body: bytes, label: str) -> list[Entry]:
         text = body.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise FetchError(f"UTF-8 で読めない内容が返った: {label}") from error
-    header, entries = parse_po(text)
+    header, entries, _broken = parse_po(text)
     if header is None or "Content-Type: text/plain" not in header:
         raise FetchError(f".po ではない内容が返った: {label}")
     # po_fields() は読めない行を飛ばすので、後ろにエラー文が付いた応答などは件数の確認を通ってしまう
@@ -409,6 +443,8 @@ def unreadable_line(text: str) -> int | None:
 
     po_fields() はそうした行を読み飛ばすので、閉じ引用符の無い訳などが「訳なし」になる。
     行の分け方と判定は、po_fields() と同じものを使う。
+    行がどれも読めるときは、エントリーの組み立てで壊れている行(parse_po())を返す。
+    読めない行を先に返すのは、その行が飛ばされた結果、手前の行が壊れて見えることがあるため。
     """
     in_field = False  # 継続行を続けられるか
     for number, raw in enumerate(po_chunk.vp.split_po_lines(text), 1):
@@ -419,7 +455,7 @@ def unreadable_line(text: str) -> int | None:
             in_field = True
         elif not (in_field and po_chunk.CONT_RE.match(line)):
             return number
-    return None
+    return parse_po(text)[2]
 
 
 def local_translations(path: Path) -> list[Entry] | None:
@@ -430,7 +466,7 @@ def local_translations(path: Path) -> list[Entry] | None:
         return None
     if unreadable_line(text) is not None:
         return None
-    header, entries = parse_po(text)
+    header, entries, _broken = parse_po(text)
     if header is None and not entries and path.stat().st_size:
         return None
     return [(key, strings) for key, strings in entries if any(strings)]

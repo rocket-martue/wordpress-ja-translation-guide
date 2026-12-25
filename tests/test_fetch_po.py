@@ -1525,6 +1525,84 @@ class BrokenSitePoTest(FetchTestCase):
         self.assertEqual((self.dir / TRANSLATED).read_bytes(), body)
 
 
+# 行ごとには正しいが、原文と結びつかないもの: (末尾に足す内容, 指す行が最後の行から何行前か)
+UNBOUND_TAILS = {
+    "msgid の無い msgstr": ('\nmsgstr "作業中の訳"\n', 0),
+    "msgctxt だけで msgid が無い": ('\nmsgctxt "c"\nmsgstr "作業中の訳"\n', 0),
+    "ヘッダーに続く 2 つ目の msgstr": ('msgstr "作業中の訳"\n', 0),
+    "前のエントリーに続く 2 つ目の msgstr": ('\nmsgid "Delete"\nmsgstr ""\nmsgstr "作業中の訳"\n', 0),
+    "2 つ目の空の msgid": ('\nmsgid ""\nmsgstr "作業中の訳"\n', 0),
+    "msgctxt があって msgid が空": ('\nmsgctxt "c"\nmsgid ""\nmsgstr "作業中の訳"\n', 0),
+    "msgstr の無い msgid": ('\nmsgid "Save changes"\n', 0),
+    "空行で msgid と離れた msgstr": ('\nmsgid "Save changes"\n\nmsgstr "作業中の訳"\n', 2),
+    "msgid が 2 行": ('\nmsgid "A"\nmsgid "B"\nmsgstr "作業中の訳"\n', 1),
+    "msgid_plural の無い msgstr[0]": ('\nmsgid "a"\nmsgstr[0] "作業中の訳"\n', 0),
+    "msgstr のあとの msgid_plural": ('\nmsgid "a"\nmsgstr "作業中の訳"\nmsgid_plural "as"\n', 1),
+    "番号の重なる msgstr[0]": (
+        '\nmsgid "a"\nmsgid_plural "as"\nmsgstr[0] "訳"\nmsgstr[0] "作業中の訳"\n', 0),
+}
+
+
+class UnboundMsgstrTest(FetchTestCase):
+    """空でない msgstr は、原文のあるエントリーか先頭のヘッダーに結びついていること。"""
+
+    def cases(self, base: bytes) -> list[tuple[str, bytes, int]]:
+        """(名前, 内容, 指すはずの行番号)。"""
+        result = []
+        for label, (tail, back) in UNBOUND_TAILS.items():
+            body = base + tail.encode("utf-8")
+            result.append((label, body, len(body.splitlines()) - back))
+        return result
+
+    def test_local_outside_git_stops(self):
+        self.fetch_ok()
+        self.change_site()
+        for label, body, line in self.cases(po()):
+            with self.subTest(label=label):
+                self.local(UNTRANSLATED, body)
+                out = self.assert_untouched(3)
+                self.assertIn("[unsaved]", out)
+                self.assertIn(f"{UNTRANSLATED}({line} 行目)", out)
+
+    def test_local_committed_untranslated_stops(self):
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        for label, body, line in self.cases(po()):
+            with self.subTest(label=label):
+                self.local(UNTRANSLATED, body)
+                self.commit()
+                out = self.assert_untouched(3)
+                self.assertIn("[unimported]", out)
+                self.assertIn(f"{line} 行目", out)
+
+    def test_site_response_fails(self):
+        self.fetch_ok()
+        self.change_site()
+        for label, body, line in self.cases(po(*self.site.projects[PROJECT].current)):
+            with self.subTest(label=label):
+                self.site.overrides = {(PROJECT, "current"): Response(body=body, filename=f"{STEM}.po")}
+                self.assertIn(f"読めない行がある({line} 行目)", self.assert_untouched(1))
+
+    def test_valid_files_pass(self):
+        no_blank = b"".join(line for line in po(
+            entry("One", "一"), entry("Two"), entry("Three", "三", ctxt="c")
+        ).splitlines(True) if line.strip() and not line.startswith(b"#:"))
+        valid = {
+            "空行なし": no_blank,
+            "ヘッダーだけ": po(),
+            "ヘッダーの前のコメント": b"# comment\n\n#, fuzzy\n" + po(entry("One")),
+            "訳が空": po(entry("One"), entry("%d item", plural="%d items"), entry("", ctxt="c")),
+            "2 つ目の空の msgid で訳も空": po('msgid ""\nmsgstr ""\n'),
+            "複数形": po('msgid "a"\nmsgid_plural "as"\nmsgstr[0] "訳"\nmsgstr[1] "訳"\n'),
+            "複数行と msgctxt": po('msgctxt "c"\nmsgid ""\n"Long"\n# between\nmsgstr ""\n"長い"\n'),
+            "廃止エントリー": po(entry("One", "一"), '#~ msgid "gone"\n#~ msgstr "消えた"\n'),
+        }
+        for label, body in valid.items():
+            with self.subTest(label=label):
+                self.assertIsNone(fetch_po.unreadable_line(body.decode("utf-8")))
+
+
 class WriteTest(FetchTestCase):
     def setUp(self):
         super().setUp()
