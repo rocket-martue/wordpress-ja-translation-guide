@@ -71,7 +71,7 @@ wordpress-ja-translation-guide/
   - サブエージェントに `.po` を書かせない・`apply_translations.py` のインデックスを渡さない・`.po` を読ませない、の 3 点(SKILL.md「Claude Code でサブエージェントに下訳を分担させる場合」、references/parallel-translation-workflow.md、assets/agents/po-draft-translator.md「役割の境界」)
   これらを「簡潔にするため」「使いやすくするため」といった理由で削ったり弱めたりしない
 - **個人情報・案件固有の情報を埋め込まない**: このリポジトリは公開・共有を前提にしている。個人の名前・環境情報や、特定クライアント案件の情報などはSKILL.md/references/に書かない。スクリプトの docstring・コメントも同じ(翻訳作業リポジトリ側の実測値・プラグイン名・日付・Issue 番号は持ち込まず、結論と既定値だけを書く)
-- **`scripts/` を変更したら `python -m unittest discover -s tests` を通す**: `tests/orchestration/` は過去に踏んだ壊れ方の再現なので、分担パイプラインの不具合を直すときは再現するケースを先に足してから直す。3 本(`po_chunk.py` / `po_collect.py` / `po_apply_loop.py`)は同じディレクトリの `apply_translations.py` / `validate_po.py` を直接 import・実行する。private 関数(`_find_untranslated` / `_is_translated` / `_placeholders_compat` など)に依存しているので、それらを変えるときはこのテストで固定されていることを前提に扱う
+- **`scripts/` を変更したら `python -m unittest discover -s tests` を通す**: `tests/orchestration/` は過去に踏んだ壊れ方の再現なので、分担パイプラインの不具合を直すときは再現するケースを先に足してから直す。3 本(`po_chunk.py` / `po_collect.py` / `po_apply_loop.py`)は同じディレクトリの `apply_translations.py` / `validate_po.py` を直接 import・実行する。private 関数(`_find_untranslated` / `_is_translated` / `_placeholders_compat` など)に依存しているので、それらを変えるときはこのテストで固定されていることを前提に扱う。`fetch_po.py` は `po_chunk.po_fields()` で `.po` を読むので、フィールドの分け方を変えると Import し忘れなどの判定にも効く(`tests/test_fetch_po.py`)
 
 ## リリース手順
 
