@@ -27,7 +27,7 @@ wordpress-ja-translation-guide/
 ├── scripts/
 │   ├── package_skill.py               .skill生成スクリプト(標準ライブラリのみ。.skillには同梱しない)
 │   ├── update_glossary.py             公式用語集を取得しglossary.mdを更新(.skillには同梱しない)
-│   ├── apply_translations.py          翻訳結果を.poへ反映するランタイムツール(.skillに同梱)
+│   ├── apply_translations.py          翻訳結果を.poへ反映するランタイムツール(--blank で fuzzy 直し用の写しも作る。.skillに同梱)
 │   ├── validate_po.py                 .poの規約違反チェックツール(.skillに同梱)
 │   ├── fix_spacing.py                 半角英字と全角文字の間のスペースを機械挿入(.skillに同梱)
 │   ├── po_chunk.py                    分担パイプライン①: 未翻訳の抽出・種別分類・チャンク分割・見本の添付(.skillに同梱)
