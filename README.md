@@ -42,7 +42,7 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 5. ページ最下部までスクロールし、「all current」を「only matching the filter」に変更してから「Export」をクリックして .po ファイルをダウンロードする
 6. ダウンロードした .po ファイルの翻訳をAIに依頼する
 7. 翻訳結果を確認し、必要に応じて修正する
-8. `python scripts/validate_po.py path/to/ja.po` で機械的に検出できるルール違反がないかチェックする(詳細は[後述](#翻訳品質チェック-validate_popy))
+8. `python scripts/validate_po.py path/to/ja.po --check-terminal` で機械的に検出できるルール違反がないかチェックする(詳細は[後述](#翻訳品質チェック-validate_popy))
 9. 翻訳後の .po ファイルは translate.wordpress.org のページ最下部にある「Import Translations」からアップロードする
 
 ### Claude Code / Claude.ai (Desktop, Cowork)
@@ -136,6 +136,7 @@ python scripts/update_glossary.py --check  # 差分があれば終了コード1(
 python scripts/validate_po.py path/to/ja.po
 python scripts/validate_po.py "path/to/languages/*.po"
 python scripts/validate_po.py --errors-only path/to/ja.po
+python scripts/validate_po.py --check-terminal path/to/ja.po
 ```
 
 | ルールID | 重大度 | 内容 |
@@ -151,6 +152,9 @@ python scripts/validate_po.py --errors-only path/to/ja.po
 | `PUNCT_SPACING` | WARN | 日本語直後の `!` / `?` にスペースがない |
 | `ELLIPSIS` | WARN | 省略記号にピリオド3個を使っている(`読み込み中...` → `読み込み中…`。公式規定外の #ja-docs 合意) |
 | `WRITING_CONVENTION` | WARN | 「下さい」「全て」「既に」等の表記ゆれ |
+| `TERMINAL` | WARN | 文末の記号が原文と対応していない(`--check-terminal` を付けたときだけ) |
+
+`--check-terminal` は、文末の `.` `!` `?` `:` `…` が原文と対応しているかも検査します。意訳や略語のピリオドも指摘するため、既定では無効です。翻訳済みの訳が混ざった `.po` では既存訳の指摘も出るので、翻訳を始める前に一度実行して控え、今回書いた訳だけを直してください(詳細は [`references/contribution-workflow.md`](./references/contribution-workflow.md) の「1.2」)。
 
 終了コードが `0` なら違反なし。`1` なら1件以上の違反あり(WARN も含む)。`--errors-only` は表示を ERROR に絞るだけで、終了コードは変わりません。CI 等に組み込む場合は、次の `--ignore` で、確認し終えて受け入れると決めたルールを除外してください。
 
@@ -161,6 +165,16 @@ python scripts/validate_po.py --errors-only path/to/ja.po
 ```bash
 python scripts/validate_po.py --ignore NUM_SPACING_TOKEN path/to/ja.po
 ```
+
+### fuzzy の直し: apply_translations.py --blank
+
+状態を fuzzy に絞ってエクスポートした `.po` は、`#, fuzzy` フラグが付かず訳が入っているため、`--list` に出ません。`--blank` は、訳を空にした写し(`x-fuzzy.po` なら同じディレクトリの `x-fuzzy-blank.po`)を作ります。元のファイルは変えず、出力先が既にある場合や、`#, fuzzy` の付いたエントリーがある場合は作りません。
+
+```bash
+python scripts/apply_translations.py path/to/x-fuzzy.po --blank
+```
+
+写しを通常のループで訳し直し、人間がレビューしてから手動で Import します。手順は [`references/contribution-workflow.md`](./references/contribution-workflow.md) の「1.7」を参照してください。
 
 ### スペースの自動挿入: fix_spacing.py
 

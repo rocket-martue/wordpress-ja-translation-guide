@@ -157,7 +157,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/po_apply_loop.py 
 
 ## 6. フェーズ④: 仕上げと報告
 
-1. **最終フルチェック**: `validate_po.py` をオプションなしで全件実行する。ERROR が残った状態で Import はしない。WARN は目視判断のうえ修正する(プロジェクトとして方針が決まっているルールは `--ignore` で除外してよい。`contribution-workflow.md` 1.2)
+1. **最終フルチェック**: `validate_po.py --check-terminal` で全件実行する(手で確定した訳は `po_collect.py` を通らないので、文末の記号はここで検査する。既存訳の指摘は直さずに報告する。`contribution-workflow.md` 1.2)。ERROR が残った状態で Import はしない。WARN は目視判断のうえ修正する(プロジェクトとして方針が決まっているルールは `--ignore` で除外してよい。`contribution-workflow.md` 1.2)
 2. **表記ゆれの通し確認**(validate では拾えない)。msgstr 行に絞って grep する:
    - 訳語の対立ペア(訳語リストで決めた語の反対側。`統合` ↔ `連携`、`エクスポート` ↔ `書き出し` など)
    - 全角記号 `[！？（）：；]`

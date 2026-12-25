@@ -75,7 +75,8 @@ WordPressプロジェクトが掲げる3つの執筆・翻訳指針:
 
 ## 用語集・表記ゆれチェックツールの活用
 
-- 訳語選択に迷ったら、まず `references/glossary.md`(公式用語集の全エントリーを収録したスナップショット)を原語で検索する。**用語集にある語は用語集の訳語に合わせる**
+- 対象の `.po` と同じディレクトリに `*-glossary.csv`(Project Glossary)があれば、一般語はそれを先に引く(`references/contribution-workflow.md` の「1.5」)
+- 訳語選択に迷ったら、次に `references/glossary.md`(公式用語集の全エントリーを収録したスナップショット)を原語で検索する(Project Glossary が無ければ、まずこれ)。**用語集にある語は用語集の訳語に合わせる**
 - 同じ原語に複数の訳語があるものは、用語集の「補足」列の文脈で選ぶ(例: `default` = 初期設定/初期値/デフォルト、`term` = キーワード/ターム)。文脈から決められない場合は `[要確認]` とする
 - 用語集は更新され続けるため、`references/glossary.md` と[公式用語集](https://translate.wordpress.org/locale/ja/default/glossary)が食い違う場合は**公式ページが正しい**
 - 既存の承認済み訳との表記ゆれは [Consistency Tool](https://translate.wordpress.org/consistency) で確認できる。同じ原文がプロジェクト間でどう訳されているか調べられる
@@ -101,12 +102,19 @@ msgstr "訳文の文字列"
 
 代わりに `scripts/apply_translations.py` 経由で書き込む。スクリプトは Skill の一部として配布されていて、**この SKILL.md と同じディレクトリ配下の `scripts/` にある**(翻訳対象プロジェクトのディレクトリには無いので、Skill の場所からのフルパスで呼び出す。リポジトリを別途クローンする必要はない。Claude Code の標準配置なら `~/.claude/skills/wordpress-ja-translation-guide/scripts/apply_translations.py`。プラグインとして入れた場合は、プラグインのインストール先が Skill の場所になるので、以下の例のパスを読み替える)。実行には **Python 3.10 以上**が必要。
 
+訳し始める前と、訳している途中で:
+
+- 対象の `.po` と同じディレクトリの `*-glossary.csv` を確認する(`references/contribution-workflow.md` の「1.5」)
+- 見出し・本文・ボタンなどの文脈が `msgid` だけで分からなければ、`#:` 行のパスから実ソースを読む(同「1.6」)
+- fuzzy(`-fuzzy.po`)を直すときは、`--list` に出ないので、そのまま Import せずに「1.7」の手順(`--blank` で写しを作る)で進める
+- `validate_po.py --check-terminal` を一度実行して既存の指摘を控える。修正するのは今回書いた訳だけにして、既存訳の指摘は直さずに報告する
+
 バッチ処理は以下のループを繰り返す:
 
 1. **バッチを作る直前に必ず `--list` を取り直す**。インデックスは呼び出しごとに未翻訳エントリーへ 0 から振り直されるため、書き込むたびにズレる。複数バッチ分の JSON を事前にまとめて作らない
 2. 20件ずつ訳文を生成し、msgid 照合付きのオブジェクト形式 JSON(`{"0": {"msgid": "原文", "msgstr": "訳文"}}`)を作り、スクリプトを呼び出してファイルに書き込む。書き込めたかどうかはスクリプトの出力(件数・WARN / ERROR)で判断する
 3. スクリプトが返す「◯/◯件完了、残り◯件」と WARN / ERROR を確認する(msgid やプレースホルダーが一致しないエントリーは書き込まれない)
-4. **バッチ適用のたびに `validate_po.py` を実行し、ERROR が出たら次のバッチに進む前に修正する**(フルパスで呼ぶ。例: `~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po`)
+4. **バッチ適用のたびに `validate_po.py --check-terminal` を実行し、ERROR が出たら次のバッチに進む前に修正する**(フルパスで呼ぶ。例: `~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po --check-terminal`。`--check-terminal` は文末の記号を原文と突き合わせる)
 5. 未翻訳が無くなるまで 1 に戻る
 
 補足:
@@ -145,7 +153,7 @@ msgstr "訳文の文字列"
 - [ ] 括弧・カギ括弧の使い方が規約通りか
 - [ ] 受動態を避け、能動態・統一された語尾になっているか
 - [ ] 「ください」「すべて」「すでに」など指定の表記を使っているか
-- [ ] 用語集(`references/glossary.md`)に載っている語は、用語集どおりの訳語を使っているか
+- [ ] 用語集(Project Glossary の `*-glossary.csv` があれば先に、次に `references/glossary.md`)に載っている語は、用語集どおりの訳語を使っているか
 - [ ] 既存の承認済み訳と表記が揺れていないか(Consistency Toolで確認推奨)
 - [ ] 用語選択に確信が持てない箇所は `[要確認]` と明記したか
 
