@@ -23,7 +23,7 @@ It reflects the official ja.wordpress.org [translation handbook](https://ja.word
 - A snapshot of every entry in the official glossary (as of the retrieval date), plus pointers to the Consistency Tool
 - Uncertain word choices are marked `[要確認]` ("needs confirmation") instead of being presented as final
 - The `.po` output format is preserved
-- **Batch translation workflow**: `scripts/apply_translations.py` writes translations into a `.po` file in batches, and `scripts/validate_po.py` checks them for rule violations. `po_chunk.py` / `po_collect.py` / `po_apply_loop.py` are included for splitting hundreds of strings among multiple translators
+- **Batch translation workflow**: `scripts/apply_translations.py` writes translations into a `.po` file in batches, and `scripts/validate_po.py` checks them for rule violations. `po_chunk.py` / `po_collect.py` / `po_apply_loop.py` are included for splitting hundreds of strings among multiple translators, and `scripts/fetch_po.py` downloads `.po` files and glossaries from translate.wordpress.org
 
 Detailed rules and examples are in `references/` (in Japanese):
 
@@ -37,6 +37,20 @@ Detailed rules and examples are in `references/` (in Japanese):
 ## Usage
 
 ### Downloading a .po file
+
+`scripts/fetch_po.py` (Python 3.10 or later) downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports. For plugins, if the glossary is not on the side you specified (stable or dev), it is taken from the other one.
+
+```bash
+python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+python scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/check-folder" --waiting   # also save waiting strings
+python scripts/fetch_po.py wp-plugins/{slug}/stable --counts   # show the counts only, write nothing
+```
+
+With `--waiting`, strings waiting for approval are also saved to `*-waiting.po`, so you can compare them with what you imported (fetching again without it leaves the old file as it is). To compare, give `--dir` a folder other than your working one; otherwise files such as your `-untranslated.po` are replaced with the site's content and there is nothing left to compare with. Changes-requested strings are not downloaded. It prints a warning and continues when an updated `-translated.po` has a different translation from yours for the same original, or when a glossary with another name (stable / dev) is left in the folder.
+
+It exits with 3 and changes nothing when overwriting would lose something: changes that git cannot restore (`unsaved`; outside git, translations or glossary rows that are not on the site), strings you translated that are still untranslated or fuzzy on the site (`unimported`), or glossary terms that exist only in your copy (`local-terms`). After checking what would be lost, add `--force` followed by those names, after the project names. Other exit codes are 0 (done), 1 (download, check, or write failure), and 2 (wrong arguments).
+
+To download by hand instead:
 
 1. Open the project you want to translate on [translate.wordpress.org](https://translate.wordpress.org/)
 2. Select "Japanese"
@@ -101,6 +115,7 @@ The following scripts are in `scripts/`. They need Python 3.8 or later and use o
 |---|---|
 | `package_skill.py` | Builds `dist/wordpress-ja-translation-guide.skill` locally for inspection |
 | `update_glossary.py` | Fetches the official glossary and updates the table in `references/glossary.md` (`--check` exits with 1 if there are differences) |
+| `fetch_po.py` | Downloads `.po` files and the Project Glossary from translate.wordpress.org (needs Python 3.10 or later) |
 | `validate_po.py` | Checks a `.po` file for rule violations that can be detected mechanically |
 | `fix_spacing.py` | Inserts half-width spaces between half-width letters and full-width characters (dry run by default) |
 | `apply_translations.py` | Writes translations into a `.po` file in batches (`--blank` makes a copy with empty translations for redoing fuzzy strings) |

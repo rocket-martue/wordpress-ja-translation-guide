@@ -1,6 +1,6 @@
 ---
 name: wordpress-ja-translation-guide
-description: WordPressコア・プラグイン・テーマの文字列(.po/.pot/readme.txt等)を日本語に翻訳する、既存の日本語訳をレビューする、またはtranslate.wordpress.orgへ提案/インポートする前に表記をチェックする際に必ず使うSkill。ja.wordpress.org公式の翻訳スタイルガイド(全角半角ルール・括弧やカギ括弧の使い方・カタカナ語の長音記号・訳語統一ルール・プレースホルダーの扱い・テーマ名やプラグイン名を翻訳しないルールなど)を反映し、表記の一貫性を担保する。「WordPressの文字列を日本語に訳して」「.poファイルを翻訳して」「この訳、規約通りになってる?」「PTEとしてインポートする前にチェックして」「このプラグインに翻訳を提案したい」のような依頼が来たら、このSkillを必ず参照すること。
+description: WordPressコア・プラグイン・テーマの文字列(.po/.pot/readme.txt等)を日本語に翻訳する、既存の日本語訳をレビューする、またはtranslate.wordpress.orgへ提案/インポートする前に表記をチェックする際に必ず使うSkill。ja.wordpress.org公式の翻訳スタイルガイド(全角半角ルール・括弧やカギ括弧の使い方・カタカナ語の長音記号・訳語統一ルール・プレースホルダーの扱い・テーマ名やプラグイン名を翻訳しないルールなど)を反映し、表記の一貫性を担保する。「WordPressの文字列を日本語に訳して」「.poファイルを翻訳して」「この訳、規約通りになってる?」「PTEとしてインポートする前にチェックして」「このプラグインに翻訳を提案したい」「このプラグインの .po をダウンロードして」「未翻訳はいくつ残ってる?」のような依頼が来たら、このSkillを必ず参照すること。
 ---
 
 # WordPress 日本語翻訳スタイルガイド Skill
@@ -97,6 +97,17 @@ msgstr "訳文の文字列"
 - 複数形(`msgid_plural`)がある場合は、日本語は単数/複数の区別がないため同じ訳文を使ってよいが、`msgstr[0]`の形式は保持する
 
 ## Claude Code で .po ファイルを大量翻訳する場合
+
+translate.wordpress.org の `.po` と Project Glossary がまだ手元に無いとき(最新を取り直すときも)は、`scripts/fetch_po.py` で取得する。画面の操作もログインも要らない。取るだけで、Import はしない。場所と必要な Python は、下の `apply_translations.py` と同じ。
+
+```bash
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+```
+
+- 未翻訳の件数を知りたいだけなら `--counts`(何も書かない)
+- 終了コード 3 は、手元のものが失われるので止まった状態。`--force` は、何が失われるかをユーザーに見せて、OK をもらってから使う
+- HTTP 429 の待ち直しで時間がかかることがあるので、実行の制限時間(timeout)は長めにする
+- テーマやコアの指定のしかた、止まったときの対応、接続できないときに手で落とす手順は `references/contribution-workflow.md` の「1.8」
 
 生の `.po` 構文に `str_replace` で直接書き込もうとしない。`msgstr ""` が大量に重複するため一意に特定できず、置換失敗やリトライが発生する。
 

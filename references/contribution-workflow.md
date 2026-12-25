@@ -4,13 +4,13 @@
 
 ## 目次
 
-- 1. 翻訳作業の共通フロー / 1.1. apply_translations.py の使い方 / 1.2. validate_po.py の使い方 / 1.3. fix_spacing.py の使い方 / 1.4. 分担パイプライン(po_chunk.py / po_collect.py / po_apply_loop.py) / 1.5. Project Glossary を最初に読む / 1.6. 実ソースで文脈を確認する / 1.7. fuzzy を直す
+- 1. 翻訳作業の共通フロー / 1.1. apply_translations.py の使い方 / 1.2. validate_po.py の使い方 / 1.3. fix_spacing.py の使い方 / 1.4. 分担パイプライン(po_chunk.py / po_collect.py / po_apply_loop.py) / 1.5. Project Glossary を最初に読む / 1.6. 実ソースで文脈を確認する / 1.7. fuzzy を直す / 1.8. .po と用語集を取得する
 - 2. 自動化してよい範囲 / してはいけない範囲
 
 ## 1. 翻訳作業の共通フロー
 
-1. **差分検出**: 対象プロジェクトの未翻訳・fuzzy文字列を抽出する(SVN上の最新`.pot`との比較、またはtranslate.wordpress.org上のUntranslatedフィルタを利用)。fuzzy の直し方は「1.7」
-2. **既存訳の取得**: Exportリンクから、すでにCurrentになっている訳を取得し、表記統一の参考にする
+1. **差分検出**: 対象プロジェクトの未翻訳・fuzzy文字列を抽出する(SVN上の最新`.pot`との比較、またはtranslate.wordpress.org上のUntranslatedフィルタを利用)。translate.wordpress.org の `.po` はスクリプトで取得できる(「1.8」)。fuzzy の直し方は「1.7」
+2. **既存訳の取得**: Exportリンクから、すでにCurrentになっている訳を取得し、表記統一の参考にする(「1.8」のスクリプトなら、`-translated.po` として一緒に取れる)
 3. **下訳生成**: このSkillのルールに従って訳文ドラフトを生成する。訳し始める前に Project Glossary を確認し(「1.5」)、文脈に迷ったら実ソースを読む(「1.6」)
 4. **`.po`ファイルへの書き込み**: 生の`.po`構文に`str_replace`で直接書き込もうとしない。`scripts/apply_translations.py`経由でバッチ書き込みする(詳細は「1.1」を参照)
 5. **自動バリデーション**: プレースホルダー一致・ブランド名の未翻訳・表記ルール違反を機械的にチェックする(`scripts/validate_po.py` を使う)。**バッチ適用のたびに実行する**。ERROR が出た時点で原因バッチが特定でき、修正範囲が1バッチ分に収まる(「1.1」の運用ルールを参照)
@@ -221,7 +221,7 @@ NG は `rework.json` に落ちて `chunks/rework_NN.md`(前回の下訳と NG �
 
 ### 1.5. Project Glossary を最初に読む
 
-訳し始める前に、対象の `.po` と同じディレクトリに `*-glossary.csv`(そのプロジェクト専用の用語集。GlotPress からのエクスポート)があるか確かめ、あれば読む。
+訳し始める前に、対象の `.po` と同じディレクトリに `*-glossary.csv`(そのプロジェクト専用の用語集。GlotPress からのエクスポート)があるか確かめ、あれば読む。無ければ「1.8」の方法で取得する(用語集の無いプロジェクトもある。プラグインは、開発版(dev)の名前の CSV になることがある)。
 
 - 一般語(`override` `dimensions` のような普通の英単語)は、**Project Glossary(CSV) → `references/glossary.md`** の順に引く
 - 既存訳が用語集と食い違うときは用語集に従う(既存訳は承認済みでも間違っていることがある)
@@ -271,6 +271,88 @@ fuzzy の訳文は、単体では自然な日本語に見えることが多い�
 4. ループが終わったら、人間に渡す前に、元の `x-fuzzy.po` と写しの訳を並べ、変えるつもりのない所が変わっていないか見る
 5. 人間がレビューして `[要確認` をすべて解消し、残っていないことを写しの検索で確かめてから、**写し(`x-fuzzy-blank.po`)のほうを**手動で Import する
 6. 人間の Import が済んだのを確かめてから、写しを消す(残っていると、次の `--blank` が止まる)
+
+### 1.8. .po と用語集を取得する
+
+`scripts/fetch_po.py` は、translate.wordpress.org の公開エクスポートから、日本語の `.po`(未翻訳・fuzzy・翻訳済み)と Project Glossary の CSV を取得する。ログインは使わない。**取るだけで、Import はしない。** 場所は `apply_translations.py` と同じ `scripts/`(同じディレクトリの `po_chunk.py` を import するので、このファイルだけを別の場所へコピーしない)。Python 3.10 以上。
+
+```bash
+# UI と readme の .po、用語集を取得する
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
+
+# waiting の .po も保存する(Import した訳がサイトに入ったかを見比べる。手元とは別のフォルダに取る)
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/check-folder" --waiting
+
+# 状態ごとの件数だけを見る(何も書かない。--dir は要らない)
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --counts
+
+# 止まった理由を承知で上書きする(--force は、プロジェクト名より後ろに書く)
+python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --force unsaved
+```
+
+`--dir` のフォルダは、ユーザーの指定や、その作業場所の置き方に合わせる(無ければ作る)。
+
+プロジェクトは、翻訳ページの URL の `https://translate.wordpress.org/projects/` に続く部分で指定する(複数指定できる)。
+
+| 対象 | 指定 |
+|---|---|
+| プラグイン | `wp-plugins/{slug}/stable`(UI)と `wp-plugins/{slug}/stable-readme`(readme) |
+| プラグインの開発版 | `wp-plugins/{slug}/dev` と `wp-plugins/{slug}/dev-readme` |
+| テーマ | `wp-themes/{slug}` |
+| WordPress.org のサイト群 | `meta/wordpress-org`、`meta/wordcamp` など |
+| コア(開発版) | `wp/dev`。管理画面などは `wp/dev/admin` のように下位のプロジェクトに分かれている |
+
+保存するファイルは次のとおり(名前の前半はサイトが返したもの)。
+
+| ファイル | 中身 |
+|---|---|
+| `*-untranslated.po` | 未翻訳 |
+| `*-fuzzy.po` | fuzzy(直し方は「1.7」) |
+| `*-translated.po` | 翻訳済み(current) |
+| `*-glossary.csv` | Project Glossary。あるプロジェクトだけで、`-readme` では取らない |
+| `*-waiting.po` | 承認待ち(waiting)。`--waiting` を付けたときだけ |
+
+- 0 件の状態も、ヘッダーだけの `.po` として保存する
+- プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければもう片方から取り、どこから取ったかを出す。ファイル名はサイトが返したまま(dev から取れば `…-dev-ja-glossary.csv`)。テーマ・WordPress.org のサイト群・コアでは、指定したプロジェクトだけを見る。どこにも無いときは「用語集は無い」と出す
+- waiting の `.po` は、`--waiting` を付けたときだけ保存する。Import した訳がサイトに正しく入ったかを、手元と見比べるためのもの。見比べるときは、手元とは別のフォルダを `--dir` に指定する(同じフォルダだと、Import 済みの手元の `-untranslated.po` などがサイトの内容に置き換わり、見比べる相手が無くなる。コミット済みなら git には残る)。取得と確認はほかの状態と同じで、件数のページで waiting を読めないときは失敗にする。0 件でもヘッダーだけの `.po` を保存し、`--counts` とは一緒に指定できない(終了コード 2)。`--waiting` なしで取り直すと、前に保存した `*-waiting.po` は古いまま残る
+- changesrequested の `.po` は取らない。件数は `--counts` で見る
+- `-translated.po` を更新するとき、同じ原文で手元とサイトの訳が違うものがあれば、「注意」で件数と例を出して続ける。原因は、手元で直して Import し忘れた、ほかの人がサイトで直した、Import 済みで承認待ち(waiting)のどれかがありえる。`--waiting` を付けると承認待ちを除いて数える(この実行で waiting を取って除いたあとは、承認待ちは原因に挙げない)。もう一度 Import する前に確かめる。手元の `-translated.po` に読めない行があるときは比べずに、その行番号を「注意」で出す。git の管理下なら、上書き前の内容は git で見られる
+- 今回取った側と違う名前の用語集(stable / dev)が手元に残っているときも「注意」を出す(消さない)。`po_chunk.py` は同じフォルダの `*-glossary.csv` を全部読むので、用語集が 2 つあると古い訳語が下訳に混ざる。サイトに無いと分かった側は、手元だけの語が無いかを確かめ、ユーザーに確かめてから、消すか別の場所に移す。サイトにあるか確かめていない側は、もう片方のプロジェクトも指定して取ると分かる
+- 全部の取得と確認が済んでから、まとめて置き換える。中身が変わらないファイル(改行コード、`.po` のエントリーの並び順、ヘッダーの日付・生成元だけの違いを含む)は書き換えない。サイトは取るたびにエントリーの順番が変わることがあるが、手元の順番は残る
+- `.po` ではない内容が返ったとき(`.po` の後ろにエラー文が付くなど、読めない行があるときを含む。`msgid` の抜けた訳のように原文と結びつかない訳がある行も、手元・サイトとも「読めない行」に数える)、状態の絞り込みが効いていないとき、サイトの件数との差が大きいときは、失敗にする。小さな差は「注意: 件数が合わない」と出して続けるので、結果と一緒にユーザーに伝える
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 完了 |
+| 1 | 取得・確認・書き込みの失敗。手元のファイルは変えない(書き込みの途中で失敗して戻せなかったときは、ファイル名が出る)。HTTP 429(アクセスが多すぎる)のときだけ、待ってから同じ URL を 2 回までやり直す(待つ時間は応答の Retry-After の秒数、無ければ 30 秒。60 秒を超える指定なら待たない)。1 つの URL で最大 2 分ほど待つことがあるので、実行の制限時間(timeout)がある環境では長めにする。それでも断られたら、少し時間をおいてから実行し直す。ほかの失敗はやり直さない |
+| 2 | 引数の間違い |
+| 3 | 上書きすると困るものがあって停止。手元のファイルは変えない |
+
+#### 止まったとき(終了コード 3)
+
+出力の `[理由]` を見て対応する。
+
+| 理由 | 何が起きているか | 対応 |
+|---|---|---|
+| `unsaved`(git で確かめられる場合) | 上書きするファイルが git で元に戻せない(未コミット・未追跡・ignore) | コミットしてから取り直すか、ユーザーに聞く |
+| `unsaved`(git の管理外などの場合) | 手元の訳に、今回取った `.po` にも waiting にも無いものがあるか、手元の用語集 CSV に、サイトに同じ行が無いもの(訳や補足を直した行を含む)がある。手元の `-fuzzy.po` だけは、原文がサイトの翻訳済みにあるものを数えない(fuzzy を直して Import したあとは、古い訳がサイトに残らないため) | ユーザーに聞く。別のフォルダを `--dir` に指定すると手元が残る |
+| `unimported` | 手元の `-untranslated.po` / `-fuzzy.po` / `-fuzzy-blank.po` で訳した原文が、サイトでは未翻訳か fuzzy のまま(Import し忘れの疑い)。翻訳済みか waiting に同じ訳があるものは除いている。サイトで却下された訳でも当たる(却下されると未翻訳に戻る) | 件数と例を見せて、Import が済んでいるかを聞く。もう一度 Import する前に、却下の理由を確かめる。`-fuzzy.po` は、ほかの人がサイトの fuzzy を直しただけでも当たる。同じ原文に複数の waiting があって自分の訳が見えない場合も当たる |
+| `local-terms` | 手元の用語集 CSV に、サイトに無い原語がある。訳や補足だけの違いは、この理由では止まらない。git で元に戻せる場所ではサイトの内容になり、git の管理外などでは `unsaved` として止まる | 一覧を見せて、残すかを聞く |
+
+**`--force` は、上書きで何が失われるかをユーザーに見せて、OK をもらってから使う。** 挙げた理由だけを通すので、ほかの理由が残っていれば止まる。取得や確認の失敗(終了コード 1)は、`--force` でも通らない。
+
+- `-fuzzy-blank.po` は、変えも消しもしない。`-fuzzy.po` を更新したあとも残っていると知らせが出るので、Import が済んだのを確かめてから消す
+- サイトに用語集が無く、手元に CSV があるときは、消さずに知らせる
+
+#### 手で落とす
+
+外部のサイトに接続できない環境や、スクリプトが失敗するときは、ユーザーにブラウザーで落としてもらう。
+
+1. 翻訳ページ(`https://translate.wordpress.org/projects/{project}/ja/default/`)を開く
+2. Untranslated / Fuzzy / Translated のいずれかで絞り込む
+3. ページ最下部の「all current」を「only matching the filter」に変えて「Export」をクリックする
+4. ファイル名に状態は付かないので、拡張子の前に `-untranslated` / `-fuzzy` / `-translated` を付けて保存する(「1.7」の `--blank` は `-fuzzy.po` で終わるものだけを受け付ける)
+5. 用語集は `https://translate.wordpress.org/projects/{project}/ja/default/glossary/-export/` を開いて落とす(無いプロジェクトは 404。プラグインは、`{project}` の末尾を `stable` と `dev` の両方で試す)。ファイル名は `-glossary.csv` で終わるままにする
 
 ## 2. 自動化してよい範囲 / してはいけない範囲
 
