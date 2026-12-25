@@ -1312,6 +1312,8 @@ class StaleGlossaryTest(FetchTestCase):
         self.assertIn(GLOSSARY, note)
         self.assertIn("サイトには無い", note)
         self.assertNotIn("かもしれない", note)
+        for text in ("手元だけの語", "ユーザーに確かめて", "消すか別の場所に移す"):
+            self.assertIn(text, note)
         self.assertEqual(path.read_bytes(), glossary_csv(("old", "古い")))
 
     def test_other_side_is_not_checked(self):
@@ -1320,6 +1322,7 @@ class StaleGlossaryTest(FetchTestCase):
         [note] = self.notes(out)
         self.assertIn(DEV_GLOSSARY, note)
         self.assertIn("かもしれない", note)
+        self.assertIn(f"{DEV} も指定して取ると", note)
         self.assertNotIn((DEV, "glossary"), self.site.requests)
 
     def test_both_fetched(self):
@@ -1354,7 +1357,7 @@ class TranslatedDifferenceTest(FetchTestCase):
         self.seed(entry("Cancel", "取り消し"), entry("Close", "閉じる"))
         out = self.fetch_ok()
         [note] = self.note(out)
-        for text in ("1 件", TRANSLATED, "Cancel", "Import し忘れ", "ほかの人", "git"):
+        for text in ("1 件", TRANSLATED, "Cancel", "Import し忘れ", "ほかの人", "git", "承認待ち", "--waiting"):
             self.assertIn(text, note)
         self.assertEqual((self.dir / TRANSLATED).read_bytes(), po(*DEFAULT_CURRENT))
         self.assertNotIn((PROJECT, "waiting"), self.site.requests)
@@ -1368,6 +1371,12 @@ class TranslatedDifferenceTest(FetchTestCase):
         self.local(TRANSLATED, po(entry("Cancel", "取り消し")))
         [note] = self.note(self.fetch_ok("--force", "unsaved"))
         self.assertNotIn("git", note)
+
+    def test_waiting_is_not_a_cause_after_it_was_excluded(self):
+        self.seed(entry("Cancel", "取り消し"), entry("Close", "閉じる"))
+        [note] = self.note(self.fetch_ok("--waiting"))
+        self.assertNotIn("承認待ち", note)
+        self.assertNotIn("--waiting", note)
 
     def test_translation_in_fetched_waiting_is_not_counted(self):
         self.seed(entry("Cancel", "取り消し"), entry("Close", "閉じる"))
@@ -1414,13 +1423,37 @@ class BrokenLocalPoTest(FetchTestCase):
                 self.assertIn("行目", out)
                 self.assertNotIn("[unsaved]", out)
 
-    def test_committed_broken_translated_is_updated_without_note(self):
+    def uncompared(self, out: str) -> str:
+        self.assertNotIn("訳が違う", out)
+        [note] = [line for line in out.splitlines() if "比べていない" in line]
+        self.assertTrue(note.startswith("注意"), note)
+        self.assertIn(TRANSLATED, note)
+        return note
+
+    def test_committed_broken_translated_is_updated_with_note(self):
         self.init_git()
         self.fetch_ok()
-        self.local(TRANSLATED, self.broken(BROKEN_TAILS["閉じ引用符の無い msgstr"]))
+        path = self.local(TRANSLATED, self.broken(BROKEN_TAILS["閉じ引用符の無い msgstr"]))
+        last = len(path.read_bytes().splitlines())
         self.commit()
-        out = self.fetch_ok()
-        self.assertNotIn("訳が違う", out)
+        note = self.uncompared(self.fetch_ok())
+        self.assertIn(f"{last} 行目", note)
+        self.assertIn("git", note)
+        self.assertEqual(path.read_bytes(), po(*DEFAULT_CURRENT))
+
+    def test_forced_broken_translated_outside_git(self):
+        self.fetch_ok()
+        self.local(TRANSLATED, self.broken(BROKEN_TAILS["引用符の無い裸の行"]))
+        note = self.uncompared(self.fetch_ok("--force", "unsaved"))
+        self.assertIn("行目", note)
+        self.assertNotIn("git", note)
+
+    def test_translated_that_is_not_utf8(self):
+        self.init_git()
+        self.fetch_ok()
+        self.local(TRANSLATED, "msgid".encode("utf-16"))
+        self.commit()
+        self.assertNotIn("行目", self.uncompared(self.fetch_ok()))
 
     def test_valid_syntax_does_not_stop(self):
         data = self.site.projects[PROJECT]

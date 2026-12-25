@@ -5,7 +5,7 @@
 
 使い方:
     python /path/to/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
-    python /path/to/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/folder" --waiting
+    python /path/to/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/check-folder" --waiting
     python /path/to/fetch_po.py wp-plugins/{slug}/stable --counts
 
 プロジェクトは https://translate.wordpress.org/projects/ に続く部分で指定する
@@ -17,6 +17,8 @@
     *-waiting.po                                        --waiting を付けたときだけ。Import した訳がサイトに
                                                         入ったかを手元と見比べる用(changesrequested は取らない)
 
+--waiting の .po を手元と見比べるときは、手元とは別のフォルダを --dir に指定する。同じフォルダだと、手元の
+-untranslated.po などがサイトの内容に置き換わり、見比べる相手が無くなる(コミット済みなら git には残る)。
 --waiting なしで取り直すと、前に保存した *-waiting.po は古いまま残る。
 
 注意だけを出して続けるもの(終了コードは変わらず、何も消さない):
@@ -740,7 +742,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dir", type=Path, help="置き場所のフォルダ(--counts 以外では必須)")
     parser.add_argument("--counts", action="store_true", help="状態ごとの件数だけを出す。何も書かない")
     parser.add_argument(
-        "--waiting", action="store_true", help="waiting の .po も *-waiting.po として保存する")
+        "--waiting", action="store_true",
+        help="waiting の .po も *-waiting.po として保存する(手元と見比べるときは、別のフォルダを --dir に指定する)")
     parser.add_argument(
         "--force", nargs="+", action="extend", choices=FORCE_REASONS, default=[], metavar="REASON",
         help=f"挙げた理由({' / '.join(FORCE_REASONS)})は承知で上書きする。PROJECT より後ろに書く")
@@ -753,21 +756,29 @@ def translated_difference_note(project: Project, directory: Path) -> str | None:
     path = directory / file.name
     if not path.exists() or is_same(path, file):
         return None
-    site: dict[Key, set[tuple[str, ...]]] = {}
-    for key, strings in file.entries:
-        site.setdefault(key, set()).add(strings)
-    # waiting は、知らせのためには取りにいかない
-    waiting = waiting_entries(project) if project.waiting else set()
-    differ = [
-        key for key, strings in local_translations(path) or []
-        if key in site and strings not in site[key] and (key, strings) not in waiting
-    ]
-    if not differ:
-        return None
-    message = (
-        f"注意: 同じ原文で手元とサイトの訳が違うものが {len(differ)} 件あった: {path.name}"
-        f"(例: {example(differ[0])})。サイトの内容に置き換えた。手元で直して Import し忘れた場合と、"
-        "ほかの人がサイトで直した場合の両方がありえる")
+    local = local_translations(path)
+    if local is None:
+        message = f"注意: {path.name} に読めない行がある{line_hint(path)}ので、サイトとの訳の違いは比べていない"
+    else:
+        site: dict[Key, set[tuple[str, ...]]] = {}
+        for key, strings in file.entries:
+            site.setdefault(key, set()).add(strings)
+        # waiting は、知らせのためには取りにいかない
+        waiting = waiting_entries(project) if project.waiting else set()
+        differ = [
+            key for key, strings in local
+            if key in site and strings not in site[key] and (key, strings) not in waiting
+        ]
+        if not differ:
+            return None
+        causes = "手元で直して Import し忘れた、ほかの人がサイトで直した"
+        if not project.waiting:
+            causes += "、Import 済みで承認待ち(waiting)"
+        message = (
+            f"注意: 同じ原文で手元とサイトの訳が違うものが {len(differ)} 件あった: {path.name}"
+            f"(例: {example(differ[0])})。サイトの内容に置き換えた。原因は、{causes}のどれかがありえる")
+        if not project.waiting:
+            message += "。次からは --waiting を付けると承認待ちを除いて数える。もう一度 Import する前に確かめる"
     if git_restorable(path):
         message += "。上書き前の内容は git で見られる"
     return message
@@ -789,11 +800,13 @@ def stale_glossary_notes(directory: Path, glossaries: dict[str, SiteFile | None]
         head = f"注意: 手元の {name} は、今回取った {file.name} とは違う名前の用語集"
         read_all = "po_chunk.py は同じフォルダの *-glossary.csv を全部読むので"
         if other in glossaries:
-            notes.append(f"{head}で、サイトには無い。{read_all}、残しておくと古い訳語が下訳に混ざる")
+            notes.append(
+                f"{head}で、サイトには無い。{read_all}、残しておくと古い訳語が下訳に混ざる。"
+                "手元だけの語が無いかを確かめ、ユーザーに確かめてから、消すか別の場所に移す")
         else:
             notes.append(
                 f"{head}。サイトにあるかは確かめていないので、古いかもしれない。"
-                f"{read_all}、古ければその訳語が下訳に混ざる")
+                f"{read_all}、古ければその訳語が下訳に混ざる。{other} も指定して取ると、サイトにあるか分かる")
     return notes
 
 

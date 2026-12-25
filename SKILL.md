@@ -106,6 +106,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 
 - 未翻訳の件数を知りたいだけなら `--counts`(何も書かない)
 - 終了コード 3 は、手元のものが失われるので止まった状態。`--force` は、何が失われるかをユーザーに見せて、OK をもらってから使う
+- HTTP 429 の待ち直しで時間がかかることがあるので、実行の制限時間(timeout)は長めにする
 - テーマやコアの指定のしかた、止まったときの対応、接続できないときに手で落とす手順は `references/contribution-workflow.md` の「1.8」
 
 生の `.po` 構文に `str_replace` で直接書き込もうとしない。`msgstr ""` が大量に重複するため一意に特定できず、置換失敗やリトライが発生する。
