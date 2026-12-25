@@ -1375,6 +1375,67 @@ class TranslatedDifferenceTest(FetchTestCase):
         self.assertEqual(self.note(self.fetch_ok("--waiting")), [])
 
 
+BROKEN_TAILS = {
+    "閉じ引用符の無い msgstr": '\nmsgid "Save changes"\nmsgstr "作業中の訳\n',
+    "閉じ引用符の無い継続行": '\nmsgid "Save changes"\nmsgstr ""\n"作業中の訳\n',
+    "引用符の無い裸の行": '\nmsgid "Save changes"\nmsgstr ""\n作業中の訳\n',
+    "前にフィールドの無い継続行": '\n"作業中の訳"\n',
+}
+
+
+class BrokenLocalPoTest(FetchTestCase):
+    """手元の .po に読めない行があるときは、「訳なし」とみなさない。"""
+
+    def broken(self, tail: str) -> bytes:
+        return po() + tail.encode("utf-8")
+
+    def test_outside_git_stops(self):
+        self.fetch_ok()
+        self.change_site()
+        for label, tail in BROKEN_TAILS.items():
+            with self.subTest(label=label):
+                path = self.local(TRANSLATED, self.broken(tail))
+                out = self.assert_untouched(3)
+                self.assertIn("[unsaved]", out)
+                self.assertIn(TRANSLATED, out)
+                last = len(path.read_bytes().splitlines())
+                self.assertIn(f"{last} 行目", out)
+
+    def test_committed_untranslated_stops_as_unimported(self):
+        self.init_git()
+        self.fetch_ok()
+        self.commit()
+        for label, tail in BROKEN_TAILS.items():
+            with self.subTest(label=label):
+                self.local(UNTRANSLATED, self.broken(tail))
+                self.commit()
+                out = self.assert_untouched(3)
+                self.assertIn("[unimported]", out)
+                self.assertIn("行目", out)
+                self.assertNotIn("[unsaved]", out)
+
+    def test_committed_broken_translated_is_updated_without_note(self):
+        self.init_git()
+        self.fetch_ok()
+        self.local(TRANSLATED, self.broken(BROKEN_TAILS["閉じ引用符の無い msgstr"]))
+        self.commit()
+        out = self.fetch_ok()
+        self.assertNotIn("訳が違う", out)
+
+    def test_valid_syntax_does_not_stop(self):
+        data = self.site.projects[PROJECT]
+        data.current = data.current + [
+            entry("%d item", "%d件", plural="%d items"),
+            '#. comment\nmsgctxt "long"\nmsgid ""\n"Long "\n"text"\nmsgstr ""\n"長い"\n"文"\n',
+            entry("Line\u2028separator", "行\u2028区切り"),
+        ]
+        self.fetch_ok()
+        body = po(*data.current, '#~ msgid "gone"\n#~ msgstr "消えた"\n')
+        self.local(TRANSLATED, b"\xef\xbb\xbf" + body.replace(b"\n", b"\r\n"))
+        out = self.fetch_ok()
+        self.assertIn(f"更新\t{len(data.current)} 件\t{TRANSLATED}", out)
+
+
 class WriteTest(FetchTestCase):
     def setUp(self):
         super().setUp()

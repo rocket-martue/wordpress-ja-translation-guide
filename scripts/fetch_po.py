@@ -397,15 +397,45 @@ def is_same(path: Path, site: SiteFile) -> bool:
     return path.exists() and comparable(site.name, path.read_bytes()) == comparable(site.name, site.body)
 
 
+def unreadable_line(text: str) -> int | None:
+    """.po の構文として読めない最初の行の番号。無ければ None。
+
+    po_fields() はそうした行を読み飛ばすので、閉じ引用符の無い訳などが「訳なし」になる。
+    行の分け方と判定は、po_fields() と同じものを使う。
+    """
+    in_field = False  # 継続行を続けられるか
+    for number, raw in enumerate(po_chunk.vp.split_po_lines(text), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            in_field = False
+        elif po_chunk.FIELD_RE.match(line):
+            in_field = True
+        elif not (in_field and po_chunk.CONT_RE.match(line)):
+            return number
+    return None
+
+
 def local_translations(path: Path) -> list[Entry] | None:
     """手元の .po の、訳のあるエントリー。読めないときは None。"""
     try:
-        header, entries = parse_po(path.read_bytes().decode("utf-8-sig"))
+        text = path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
+    if unreadable_line(text) is not None:
+        return None
+    header, entries = parse_po(text)
     if header is None and not entries and path.stat().st_size:
         return None
     return [(key, strings) for key, strings in entries if any(strings)]
+
+
+def line_hint(path: Path) -> str:
+    """停止のメッセージに足す、最初に読めなかった行。分からなければ空。"""
+    try:
+        number = unreadable_line(path.read_bytes().decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return ""
+    return "" if number is None else f"({number} 行目)"
 
 
 def example(key: Key) -> str:
@@ -499,7 +529,8 @@ def check_unsaved(project: Project, changed: list[Path]) -> list[Problem]:
         local = local_translations(path)
         if local is None:
             problems.append(Problem(
-                "unsaved", f"git で確かめられず、手元のファイルを .po として読めない: {path.name}"))
+                "unsaved",
+                f"git で確かめられず、手元のファイルを .po として読めない: {path.name}{line_hint(path)}"))
             continue
         only_local = [entry for entry in local if entry not in site]
         # fuzzy を直して Import したあとは、手元の -fuzzy.po に残る古い訳がサイトのどこにも無い。
@@ -544,7 +575,8 @@ def check_unimported(project: Project, directory: Path, changed: list[Path]) -> 
         local = local_translations(path)
         if local is None:
             problems.append(Problem(
-                "unimported", f"手元のファイルを .po として読めず、Import 済みか確かめられない: {path.name}"))
+                "unimported",
+                f"手元のファイルを .po として読めず、Import 済みか確かめられない: {path.name}{line_hint(path)}"))
             continue
         left = [
             (key, strings) for key, strings in local
