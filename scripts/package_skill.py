@@ -28,13 +28,14 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 # .claude-plugin/ は Claude Code プラグインとして配るためのマニフェストで、
 # .skill の利用者には要らないので入れない(.skill の中身をこれまでと同じに保つ)
 EXCLUDE_DIR_NAMES = {
-    ".git", ".github", ".claude", ".claude-plugin", "__pycache__", "node_modules", "dist", "evals", "tests",
+    ".git", ".github", ".claude", ".claude-plugin", "__pycache__", "node_modules", "dist", "docs", "evals", "tests",
 }
 EXCLUDE_FILE_NAMES = {
     ".git",          # git worktree では .git がディレクトリではなくファイル(gitdir ポインター)になる
     ".DS_Store",
     ".gitignore",
     ".gitattributes",
+    "AGENTS.md",
     "CLAUDE.md",
     "package_skill.py",
     "update_glossary.py",

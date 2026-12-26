@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 このファイルは、このリポジトリ(`wordpress-ja-translation-guide`)で Claude Code を使って作業する際のプロジェクト固有の指示です。
 
@@ -12,12 +12,12 @@ SKILL.md と references/ 一式を `.skill`(zip)としてパッケージ化し�
 
 ```
 wordpress-ja-translation-guide/
-├── CLAUDE.md                          このファイル(リリースには含めない)
+├── AGENTS.md                          このファイル(リリースには含めない)
 ├── SKILL.md                           トリガー条件 + 要点のみ
 ├── README.md                          利用者向け説明(インストール・ビルド手順)
 ├── README.en.md                       README.md の英語要約版(開発者向けの詳細は README.md へリンク)
 ├── LICENSE                            GPL-2.0-or-later
-├── .gitattributes                     GitHubのSource zipからCLAUDE.md等を除外(export-ignore)
+├── .gitattributes                     GitHubのSource zipからAGENTS.md等を除外(export-ignore)
 ├── .claude-plugin/                    Claude Code プラグインとして配るためのマニフェスト(.skillには同梱しない)
 │   ├── plugin.json                    プラグインの定義。agents で assets/agents/ のファイルを名指しする
 │   └── marketplace.json               このリポジトリをマーケットプレイスとして公開する定義(source は "./")
@@ -60,7 +60,7 @@ wordpress-ja-translation-guide/
 - **一次情報は常に公式ページ**: ルールを追加・変更する際は、必ず ja.wordpress.org の公式ハンドブック・スタイルガイドの該当ページを確認してから反映する。記憶や推測で書き足さない
 - **SKILL.mdは要点のみ**: 本体は500行程度を目安に収め、詳細・例文は `references/` に逃がす(progressive disclosure)。SKILL.mdに新しい詳細ルールを書きたくなったら、まず references/ のどのファイルに属すか考える
 - **並列モードは Claude Code 限定のオプションとして書く**: `.skill` は Claude.ai(Desktop / Cowork)にも配るが、そこでは Agent ツールもエージェント定義の自動登録も無い。SKILL.md の直列ループを削らず、並列は「使えるなら」の追加として書く。Skill 単体にサブエージェント定義を同梱して自動登録させることはできない(それができるのはプラグインだけ)。`assets/agents/` の定義は 1 つだけ持ち、`.skill` ではコピーして使うテンプレ、プラグインでは `plugin.json` の `agents` から名指しして自動登録するもの、として両方に使う。エージェント名は入れ方で変わる(`po-draft-translator` / `wordpress-ja-translation-guide:po-draft-translator`)ので、手順には両方を書く
-- **プラグインのためにファイルを複製・移動しない**: プラグインとして配るのに足すのは `.claude-plugin/` のマニフェストだけ。SKILL.md・`scripts/`・`assets/agents/` はルートの構成のまま読み込ませる(`.skill` との二重管理を避けるため)。`plugin.json` に `version` は書かない(書くと、その文字列を変えるまで利用者の更新が止まる。git 配布ではコミットで更新を判定させる)。`claude plugin validate .` は、`version` が無いこととルートに CLAUDE.md があることの 2 つを警告するが、どちらも意図どおりなので `--strict` は通さない
+- **プラグインのためにファイルを複製・移動しない**: プラグインとして配るのに足すのは `.claude-plugin/` のマニフェストだけ。SKILL.md・`scripts/`・`assets/agents/` はルートの構成のまま読み込ませる(`.skill` との二重管理を避けるため)。`plugin.json` に `version` は書かない(書くと、その文字列を変えるまで利用者の更新が止まる。git 配布ではコミットで更新を判定させる)。`claude plugin validate .` は、`version` が無いことと(手元に置いている場合は)ルートに CLAUDE.md があることの 2 つを警告するが、どちらも意図どおりなので `--strict` は通さない
 - **README.md を変えたら README.en.md の対応箇所も見る**: 英語版は要約版なので 1 対 1 では訳さない。概要・反映しているルール・使い方・注意事項に関わる変更は英語版にも反映し、開発者向けの細部(スクリプトのオプション・ルール表など)は README.md へのリンクで済ませる
 - **references/ が300行を超えたら目次を付ける**: 現状はまだ収まっているが、増えてきたら冒頭に目次を追加する
 - **核となる安全装置は絶対に弱めない**:
@@ -85,4 +85,4 @@ wordpress-ja-translation-guide/
 
 - `dist/` や `*.skill` をリポジトリにコミットする(ビルド成果物のため `.gitignore` で除外している)
 - 公式ページの裏取りなしに、翻訳ルールを推測で追加・変更する
-- `CLAUDE.md` をリリースに含める(`.skill` は `scripts/package_skill.py` の除外リスト、GitHub の Source code (zip/tar.gz) は `.gitattributes` の `export-ignore` で対応済み。どちらを編集する際もこの方針を維持する)
+- `AGENTS.md`(と手元の `CLAUDE.md`)をリリースに含める(`.skill` は `scripts/package_skill.py` の除外リスト、GitHub の Source code (zip/tar.gz) は `.gitattributes` の `export-ignore` で対応済み。どちらを編集する際もこの方針を維持する)

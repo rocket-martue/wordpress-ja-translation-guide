@@ -3,3 +3,7 @@
 dist/
 __pycache__/
 *.pyc
+CLAUDE.md
+
+# 進み具合の文書。PC ごとの記録なので git に入れない（CLAUDE.md「進み具合の文書」参照）
+docs/progress/

@@ -123,7 +123,7 @@ python scripts/package_skill.py -o dist
 ### スクリプトがやっていること
 
 - `SKILL.md` の存在と、frontmatter(`name` / `description`)が正しく書かれているかを検証
-- `.git` / `.github` / `dist` / `__pycache__` / `CLAUDE.md` / `package_skill.py` / `update_glossary.py` など配布に不要なファイルを除外しつつ、リポジトリ全体を `wordpress-ja-translation-guide/` フォルダごとzip化(`assets/` は同梱。`scripts/` 内の `apply_translations.py`・`validate_po.py`・`fix_spacing.py`・`po_chunk.py`・`po_collect.py`・`po_apply_loop.py`・`fetch_po.py` はSKILL.mdや references が参照するランタイムツールのため同梱。`tests/` は除外)
+- `.git` / `.github` / `dist` / `docs` / `__pycache__` / `AGENTS.md` / `CLAUDE.md` / `package_skill.py` / `update_glossary.py` など配布に不要なファイルを除外しつつ、リポジトリ全体を `wordpress-ja-translation-guide/` フォルダごとzip化(`assets/` は同梱。`scripts/` 内の `apply_translations.py`・`validate_po.py`・`fix_spacing.py`・`po_chunk.py`・`po_collect.py`・`po_apply_loop.py`・`fetch_po.py` はSKILL.mdや references が参照するランタイムツールのため同梱。`tests/` は除外)
 
 ### 用語集の更新: update_glossary.py
 
