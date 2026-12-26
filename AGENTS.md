@@ -13,11 +13,13 @@ SKILL.md と references/ 一式を `.skill`(zip)としてパッケージ化し�
 ```
 wordpress-ja-translation-guide/
 ├── AGENTS.md                          このファイル(リリースには含めない)
+├── CLAUDE.md                          AGENTS.md を読み込む手元用のファイル(git に入れない。PC ごとに `@AGENTS.md` と書いて作る)
 ├── SKILL.md                           トリガー条件 + 要点のみ
 ├── README.md                          利用者向け説明(インストール・ビルド手順)
 ├── README.en.md                       README.md の英語要約版(開発者向けの詳細は README.md へリンク)
 ├── LICENSE                            GPL-2.0-or-later
 ├── .gitattributes                     GitHubのSource zipからAGENTS.md等を除外(export-ignore)
+├── .gitignore                         手元だけのファイル(CLAUDE.md・docs/progress/)とビルド成果物を git から除外
 ├── .claude-plugin/                    Claude Code プラグインとして配るためのマニフェスト(.skillには同梱しない)
 │   ├── plugin.json                    プラグインの定義。agents で assets/agents/ のファイルを名指しする
 │   └── marketplace.json               このリポジトリをマーケットプレイスとして公開する定義(source は "./")
@@ -37,6 +39,8 @@ wordpress-ja-translation-guide/
 ├── tests/                             開発用(.skillには同梱しない)。python -m unittest discover -s tests
 │   ├── test_cli.py / test_fetch_po.py / test_validate_po.py / test_orchestration.py / test_plugin_manifest.py
 │   └── orchestration/                 分担パイプラインの回帰テスト(自前ハーネス run_all.py + fixtures/)
+├── docs/
+│   └── progress/                      進み具合の文書(手元だけ。git にも .skill にも入れない)
 ├── assets/
 │   └── agents/
 │       └── po-draft-translator.md     下訳専用サブエージェントの定義(プラグインでは自動登録。.skill では利用者が ~/.claude/agents/ にコピーする。.skillに同梱)
