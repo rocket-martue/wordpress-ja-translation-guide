@@ -36,9 +36,11 @@ Detailed rules and examples are in `references/` (in Japanese):
 
 ## Usage
 
+The bundled scripts need Python 3.10 or later and use only the standard library.
+
 ### Downloading a .po file
 
-`scripts/fetch_po.py` (Python 3.10 or later) downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports. For plugins, if the glossary is not on the side you specified (stable or dev), it is taken from the other one.
+`scripts/fetch_po.py` downloads the untranslated, fuzzy, and translated `.po` files and the Project Glossary CSV without logging in or using the web pages. It only downloads; it never imports. For plugins, if the glossary is not on the side you specified (stable or dev), it is taken from the other one.
 
 ```bash
 python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
@@ -50,6 +52,8 @@ With `--waiting`, strings waiting for approval are also saved to `*-waiting.po`,
 
 It exits with 3 and changes nothing when overwriting would lose something: changes that git cannot restore (`unsaved`; outside git, translations or glossary rows that are not on the site), strings you translated that are still untranslated or fuzzy on the site (`unimported`), or glossary terms that exist only in your copy (`local-terms`). After checking what would be lost, add `--force` followed by those names, after the project names. Other exit codes are 0 (done), 1 (download, check, or write failure), and 2 (wrong arguments).
 
+Once you have the files, go to [After downloading](#after-downloading).
+
 To download by hand instead:
 
 1. Open the project you want to translate on [translate.wordpress.org](https://translate.wordpress.org/)
@@ -57,24 +61,30 @@ To download by hand instead:
 3. Select either Stable or Stable Readme
 4. Click Untranslated to show only the untranslated strings
 5. Scroll to the bottom of the page, change "all current" to "only matching the filter", then click "Export" to download the `.po` file
-6. Ask Claude to translate the downloaded `.po` file
-7. Review the translations and fix them as needed
-8. Run `python scripts/validate_po.py path/to/ja.po --check-terminal` to catch rule violations that can be detected mechanically (`--check-terminal` also compares the ending punctuation with the original)
-9. Upload the translated `.po` file with "Import Translations" at the bottom of the page on translate.wordpress.org
 
-### Claude Code / Claude.ai (Desktop, Cowork)
+### After downloading
 
-1. Download or `git clone` this repository
-2. Put the `wordpress-ja-translation-guide/` folder in your Skills directory, or install it as a `.skill` file
-3. Ask Claude about WordPress Japanese translation, and the Skill is used automatically
+These steps are the same whether you used the script or downloaded by hand.
 
-### Installing from a .skill file
+1. Ask Claude to translate the untranslated `.po` file (for a fuzzy `.po` file, first make a copy with empty translations: `python scripts/apply_translations.py path/to/x-fuzzy.po --blank`)
+2. Review the translations and fix them as needed
+3. Run `python scripts/validate_po.py path/to/ja.po --check-terminal` to catch rule violations that can be detected mechanically (`--check-terminal` also compares the ending punctuation with the original)
+4. Upload the translated `.po` file with "Import Translations" at the bottom of the page on translate.wordpress.org
 
-Get `wordpress-ja-translation-guide.skill` from the [Releases](../../releases) page of this repository (or from a file shared with you) and install it in Claude.
+### Choosing how to install
+
+| Where you use it | How to install |
+|---|---|
+| Claude Code | [Plugin](#installing-as-a-claude-code-plugin) (recommended). It also registers the draft-only subagent automatically |
+| Claude.ai (Desktop / Cowork) | [`.skill` file](#installing-from-a-skill-file) |
+
+Claude Code can also use the `.skill` file or [a copy in your Skills directory](#copying-to-your-skills-directory-claude-code). Choose only one: if you combine them with the plugin, the Skill and the subagent are registered twice.
+
+Whichever you choose, ask Claude about WordPress Japanese translation, and the Skill is used automatically.
 
 ### Installing as a Claude Code plugin
 
-This repository also works as a Claude Code plugin (and as its own marketplace). The plugin registers the Skill and the draft-only subagent automatically. Run these in Claude Code:
+This repository also works as a Claude Code plugin (and as its own marketplace). Run these in Claude Code:
 
 ```
 /plugin marketplace add rocket-martue/wordpress-ja-translation-guide
@@ -89,8 +99,15 @@ On Claude Code 2.1.275 or later, one line is enough:
 
 - Installed as a plugin, the Skill is named `wordpress-ja-translation-guide:wordpress-ja-translation-guide` and the subagent `wordpress-ja-translation-guide:po-draft-translator` (the plugin name is prefixed)
 - The plugin has no version number; updates follow commits
-- Do not combine the plugin with the `.skill` file or a copy in your Skills directory, or the Skill and the subagent are registered twice
-- The plugin has been checked in Claude Code. On Claude.ai (Desktop / Cowork), use the `.skill` file above
+- The plugin has been checked in Claude Code. On Claude.ai (Desktop / Cowork), use the `.skill` file below
+
+### Installing from a .skill file
+
+Get `wordpress-ja-translation-guide.skill` from the [Releases](../../releases) page of this repository (or from a file shared with you) and install it in Claude.
+
+### Copying to your Skills directory (Claude Code)
+
+Download or `git clone` this repository and put the `wordpress-ja-translation-guide/` folder in your Skills directory (`~/.claude/skills/`).
 
 ### Using parallel subagents in Claude Code
 
@@ -109,13 +126,13 @@ The steps are in [`references/parallel-translation-workflow.md`](./references/pa
 
 ## For developers
 
-The following scripts are in `scripts/`. They need Python 3.8 or later and use only the standard library.
+The following scripts are in `scripts/`. They need Python 3.10 or later (`package_skill.py` alone also runs on 3.8) and use only the standard library.
 
 | Script | Purpose |
 |---|---|
 | `package_skill.py` | Builds `dist/wordpress-ja-translation-guide.skill` locally for inspection |
 | `update_glossary.py` | Fetches the official glossary and updates the table in `references/glossary.md` (`--check` exits with 1 if there are differences) |
-| `fetch_po.py` | Downloads `.po` files and the Project Glossary from translate.wordpress.org (needs Python 3.10 or later) |
+| `fetch_po.py` | Downloads `.po` files and the Project Glossary from translate.wordpress.org |
 | `validate_po.py` | Checks a `.po` file for rule violations that can be detected mechanically |
 | `fix_spacing.py` | Inserts half-width spaces between half-width letters and full-width characters (dry run by default) |
 | `apply_translations.py` | Writes translations into a `.po` file in batches (`--blank` makes a copy with empty translations for redoing fuzzy strings) |

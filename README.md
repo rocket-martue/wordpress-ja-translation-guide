@@ -33,6 +33,8 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 
 ## 使い方
 
+同梱のスクリプトを動かすには、Python 3.10 以降が必要です(標準ライブラリのみで動作、追加インストール不要)。
+
 ### .po ファイルのダウンロード
 
 `scripts/fetch_po.py` を使うと、未翻訳・fuzzy・翻訳済みの `.po` と、プロジェクトの用語集(Project Glossary)を、画面を操作せずにまとめて取得できます(詳細は[後述](#po-と用語集の取得-fetch_popy))。Skill を使う場合は、「このプラグインの .po をダウンロードして」のように依頼します。
@@ -41,6 +43,8 @@ ja.wordpress.org 公式の[翻訳ハンドブック](https://ja.wordpress.org/te
 python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
 ```
 
+取得できたら、[取得したあとの手順](#取得したあとの手順)に進みます。
+
 画面から手で落とす場合は、次の手順です。
 
 1. [translate.wordpress.org](https://translate.wordpress.org/) で翻訳対象のプロジェクトを開く
@@ -48,24 +52,30 @@ python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-rea
 3. Stable または Stable Readme のいずれかを選択
 4. Untranslated をクリックして未翻訳のものだけを表示する
 5. ページ最下部までスクロールし、「all current」を「only matching the filter」に変更してから「Export」をクリックして .po ファイルをダウンロードする
-6. ダウンロードした .po ファイルの翻訳をAIに依頼する
-7. 翻訳結果を確認し、必要に応じて修正する
-8. `python scripts/validate_po.py path/to/ja.po --check-terminal` で機械的に検出できるルール違反がないかチェックする(詳細は[後述](#翻訳品質チェック-validate_popy))
-9. 翻訳後の .po ファイルは translate.wordpress.org のページ最下部にある「Import Translations」からアップロードする
 
-### Claude Code / Claude.ai (Desktop, Cowork)
+### 取得したあとの手順
 
-1. このリポジトリをダウンロードまたは `git clone` する
-2. `wordpress-ja-translation-guide/` フォルダを Skills ディレクトリに配置する、または `.skill` ファイルとしてインストールする
-3. WordPress翻訳に関する依頼をすると、自動的にこのSkillが参照されます
+スクリプトで取得した場合も、画面から手で落とした場合も、ここからは同じです。
 
-### .skillファイルとして直接共有する場合
+1. 取得した未翻訳の .po ファイルの翻訳をAIに依頼する(fuzzy の .po は、先に[訳を空にした写し](#fuzzy-の直し-apply_translationspy---blank)を作ってから依頼する)
+2. 翻訳結果を確認し、必要に応じて修正する
+3. `python scripts/validate_po.py path/to/ja.po --check-terminal` で機械的に検出できるルール違反がないかチェックする(詳細は[後述](#翻訳品質チェック-validate_popy))
+4. 翻訳後の .po ファイルは translate.wordpress.org のページ最下部にある「Import Translations」からアップロードする
 
-このリポジトリの [Releases](../../releases) (または直接配布されたファイル)から `wordpress-ja-translation-guide.skill` を入手し、Claude にインストールしてください。
+### インストール方法の選び方
+
+| 使う環境 | 入れ方 |
+|---|---|
+| Claude Code | [プラグイン](#claude-code-のプラグインとしてインストールする場合)(おすすめ)。下訳用のサブエージェントも自動で登録されます |
+| Claude.ai (Desktop / Cowork) | [`.skill` ファイル](#skillファイルからインストールする場合) |
+
+Claude Code では、`.skill` ファイルや [Skills ディレクトリへの配置](#skills-ディレクトリに配置する場合claude-code)でも使えます。プラグインと併用すると、Skill とサブエージェントが二重に登録されるので、入れ方はどれか 1 つにしてください。
+
+どの入れ方でも、WordPress翻訳に関する依頼をすると、自動的にこのSkillが参照されます。
 
 ### Claude Code のプラグインとしてインストールする場合
 
-このリポジトリは、Claude Code のプラグイン(とそのマーケットプレイス)としても読み込めます。Skill に加えて、下訳専用のサブエージェントも自動で登録されます。Claude Code の中で次を実行してください。
+このリポジトリは、Claude Code のプラグイン(とそのマーケットプレイス)としても読み込めます。Claude Code の中で次を実行してください。
 
 ```
 /plugin marketplace add rocket-martue/wordpress-ja-translation-guide
@@ -80,8 +90,15 @@ Claude Code 2.1.275 以降では、1 行でも入れられます。
 
 - プラグインとして入れた場合、Skill の名前は `wordpress-ja-translation-guide:wordpress-ja-translation-guide`、サブエージェントの名前は `wordpress-ja-translation-guide:po-draft-translator` になります(プラグイン名が前に付きます)
 - バージョン番号は付けていません。更新はコミット単位で反映されます
-- `.skill` や Skills ディレクトリへの配置と併用すると、Skill とサブエージェントが二重に登録されます。どちらか一方にしてください
-- 動作を確認しているのは Claude Code です。Claude.ai(Desktop / Cowork)では、上の `.skill` を使ってください
+- 動作を確認しているのは Claude Code です。Claude.ai(Desktop / Cowork)では、下の `.skill` を使ってください
+
+### .skillファイルからインストールする場合
+
+このリポジトリの [Releases](../../releases) (または直接配布されたファイル)から `wordpress-ja-translation-guide.skill` を入手し、Claude にインストールしてください。
+
+### Skills ディレクトリに配置する場合(Claude Code)
+
+このリポジトリをダウンロードまたは `git clone` し、`wordpress-ja-translation-guide/` フォルダを Skills ディレクトリ(`~/.claude/skills/`)に配置してください。
 
 ### Claude Code でサブエージェント並列を使う場合
 
@@ -106,7 +123,7 @@ cp ~/.claude/skills/wordpress-ja-translation-guide/assets/agents/po-draft-transl
 
 ### 必要なもの
 
-- Python 3.8以降(標準ライブラリのみで動作、追加インストール不要)
+- `package_skill.py` だけなら Python 3.8 以降(標準ライブラリのみで動作、追加インストール不要)。ほかのスクリプトとテストには Python 3.10 以降が必要です
 
 ### 生成コマンド
 
@@ -138,7 +155,7 @@ python scripts/update_glossary.py --check  # 差分があれば終了コード1(
 
 ### .po と用語集の取得: fetch_po.py
 
-translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。Python 3.10 以降で動きます。プラグインの用語集は、指定した側(stable / dev)に無ければ、もう片方から取ります。
+translate.wordpress.org の公開エクスポートから、日本語の `.po`(`*-untranslated.po` / `*-fuzzy.po` / `*-translated.po`)と Project Glossary の `*-glossary.csv` を取得します。ログインは使わず、Import(アップロード)はしません。プラグインの用語集は、指定した側(stable / dev)に無ければ、もう片方から取ります。
 
 ```bash
 python scripts/fetch_po.py wp-plugins/{slug}/stable wp-plugins/{slug}/stable-readme --dir "path/to/folder"
