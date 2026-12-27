@@ -163,7 +163,7 @@ python scripts/fetch_po.py wp-plugins/{slug}/stable --dir "path/to/check-folder"
 python scripts/fetch_po.py wp-plugins/{slug}/stable --counts   # 件数だけを見る(何も書かない)
 ```
 
-`--waiting` を付けると、承認待ちの訳も `*-waiting.po` に保存します(Import した訳がサイトに入ったかを見比べる用。`--waiting` なしで取り直すと、前のファイルは古いまま残ります)。見比べるときは、手元とは別のフォルダを `--dir` に指定してください(同じフォルダだと、手元の `-untranslated.po` などがサイトの内容に置き換わり、見比べる相手が無くなります)。changesrequested は取りません。`-translated.po` の更新で同じ原文の訳が手元と違うときと、違う名前の用語集(stable / dev)が手元に残っているときは、「注意」を出して続けます。
+`--waiting` を付けると、承認待ちの訳も `*-waiting.po` に保存します(Import した訳がサイトに入ったかを見比べる用。`--waiting` なしで取り直すと、前のファイルは古いまま残ります)。見比べるときは、手元とは別のフォルダを `--dir` に指定してください(同じフォルダだと、手元の `-untranslated.po` などがサイトの内容に置き換わり、見比べる相手が無くなります)。changesrequested は取りません。`-translated.po` の更新で同じ原文の訳が手元と違うときと、違う名前の用語集(stable / dev)が手元に残っているときと、git で確かめられない `-fuzzy.po` の上書きで、翻訳済みの原文の手元だけの訳が残らなくなるときは、「注意」を出して続けます。
 
 プロジェクトは、翻訳ページの URL の `projects/` に続く部分で指定します(`wp-themes/{slug}`、`meta/wordcamp`、`wp/dev` なども指定できます)。
 

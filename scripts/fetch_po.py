@@ -21,8 +21,10 @@
 -untranslated.po などがサイトの内容に置き換わり、見比べる相手が無くなる(コミット済みなら git には残る)。
 --waiting なしで取り直すと、前に保存した *-waiting.po は古いまま残る。
 
-注意だけを出して続けるもの(終了コードは変わらず、何も消さない):
+注意だけを出して続けるもの(注意を出しても止めず、終了コードは変えない):
     ・-translated.po を更新するとき、同じ原文で手元とサイトの訳が違う
+    ・-fuzzy.po を更新するとき、git で確かめられず、原文が翻訳済みにある手元だけの訳がある
+      (置き換えるので、-fuzzy.po を直接直していた訳は残らない)
     ・今回取った側と違う名前の用語集(stable / dev)が手元に残っている
 
 プラグインの用語集は stable と dev のどちらにあるか決まっていないので、指定した側に無ければ
@@ -35,7 +37,7 @@
     unsaved      git で元に戻せない(未コミット・未追跡・ignore)。git で確かめられないときは、
                  手元の訳のうち、今回取った .po にも waiting にも同じ訳が無いものがあるとき、
                  手元の用語集に、サイトに同じ行が無いものがあるとき
-                 (手元の -fuzzy.po は、原文が翻訳済みにあるものを除く)
+                 (手元の -fuzzy.po は、原文が翻訳済みにあるものを除く。除いた訳は「注意」で知らせる)
     unimported   Import し忘れの疑い(手元で訳した原文が、サイトでは未翻訳か fuzzy のまま。
                  同じ訳が翻訳済みか waiting にあるものは除く。サイトで却下された訳でも当たる)
     local-terms  手元の用語集にだけある原語がある
@@ -102,8 +104,8 @@ SUFFIXES = {"untranslated": "untranslated", "fuzzy": "fuzzy", "current": "transl
 COUNT_GAP_MIN = 5
 COUNT_GAP_PERCENT = 5
 FORCE_REASONS = ("unsaved", "unimported", "local-terms")
-# 用語集 CSV の見出し(2 列目はロケール)
-GLOSSARY_HEADER = "en,ja,pos,description"
+# 用語集 CSV の見出しの先頭 4 列(2 列目はロケール)
+GLOSSARY_HEADER = ("en", "ja", "pos", "description")
 
 # (msgctxt, msgid, msgid_plural)
 Key = tuple[str, str, str]
@@ -548,17 +550,24 @@ def glossary_rows(body: bytes) -> list[tuple[str, ...]]:
     """用語集 CSV の行(4 列まで)。見出し行は除く。空のファイルは 0 行。
 
     行や語を黙って捨てないために、次は読めないものとする(csv.Error。手元とサイトの両方で使う)。
-        ・1 行目が見出しで始まらない(NotGlossary)。見出しの行に語が続くものも
+        ・1 行目が CSV として読めないか、先頭 4 列が見出しと違う(NotGlossary)
+        ・見出しの行に語が続く
         ・閉じていない引用符(後ろの行が 1 つのセルに飲み込まれる)
         ・5 列目より後ろに中身がある(改行が抜けて 2 語が 1 行になったもの)
     """
     text = body.decode("utf-8-sig")
     if not text:
         return []
-    if not text.startswith(GLOSSARY_HEADER):
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    # 1 行目だけを先に読む。全体を先に読むと、引用符を含む HTML などが「CSV ではない」にならない
+    try:
+        header = next(reader)
+    except csv.Error as error:
+        raise NotGlossary("見出しの行を読めない") from error
+    if tuple(header[:4]) != GLOSSARY_HEADER:
         raise NotGlossary("見出しの行が無い")
 
-    rows = [row for row in csv.reader(io.StringIO(text, newline=""), strict=True) if row]
+    rows = [header, *(row for row in reader if row)]
     if any(any(row[4:]) for row in rows):
         raise csv.Error("列が多い行がある")
     return [tuple(row[:4]) for row in rows[1:]]
@@ -841,6 +850,31 @@ def translated_difference_note(project: Project, directory: Path) -> str | None:
     return message
 
 
+def fuzzy_dropped_note(project: Project, directory: Path) -> str | None:
+    """-fuzzy.po を更新するとき、check_unsaved() が数えずに除いた訳を知らせる。書き込む前に呼ぶ。"""
+    file = project.po["fuzzy"]
+    path = directory / file.name
+    if not path.exists() or is_same(path, file) or git_restorable(path) is not None:
+        return None
+    local = local_translations(path)
+    if local is None:
+        return f"注意: {path.name} に読めない行がある{line_hint(path)}ので、上書きで消える訳は比べていない"
+    site = {entry for po_file in project.po.values() for entry in po_file.entries}
+    translated = {key for key, _strings in project.po["current"].entries}
+    # waiting は、知らせのためには取りにいかない
+    waiting = waiting_entries(project) if project.waiting else set()
+    dropped = [
+        (key, strings) for key, strings in local
+        if key in translated and (key, strings) not in site and (key, strings) not in waiting
+    ]
+    if not dropped:
+        return None
+    return (
+        f"注意: 手元にだけある訳で、原文がサイトの翻訳済みにあるものが {len(dropped)} 件あった: {path.name}"
+        f"(例: {example(dropped[0][0])})。サイトの内容に置き換えた。写し({path.stem}-blank.po)で直したのなら、"
+        "残っていたのは古い訳だけで、失うものは無い。このファイルを直接直していたのなら、その訳は残っていない")
+
+
 def stale_glossary_notes(directory: Path, glossaries: dict[str, SiteFile | None]) -> list[str]:
     """今回取った側と違う名前の用語集(プラグインの stable / dev)が手元に残っていれば知らせる。"""
     notes: list[str] = []
@@ -881,9 +915,9 @@ def save(projects: list[Project], directory: Path, glossaries: dict[str, SiteFil
                 writes.append((path, file.body))
             report.append(f"{state}\t{file.count} 件\t{file.name}")
 
-        note = translated_difference_note(project, directory)
-        if note:
-            notes.append(note)
+        for note in (translated_difference_note(project, directory), fuzzy_dropped_note(project, directory)):
+            if note:
+                notes.append(note)
         fuzzy = directory / project.po["fuzzy"].name
         blank = fuzzy.with_name(f"{fuzzy.stem}-blank.po")
         if blank.exists() and not is_same(fuzzy, project.po["fuzzy"]):

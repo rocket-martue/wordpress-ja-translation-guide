@@ -1142,6 +1142,59 @@ class OutsideGitFuzzyTest(FetchTestCase):
                 path.write_bytes(original)
 
 
+class FuzzyDroppedNoteTest(FetchTestCase):
+    """git で確かめられないとき、-fuzzy.po の上書きで消える「数えない訳」を知らせる(止めない)。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fetch_ok()
+        data = self.site.projects[PROJECT]
+        data.fuzzy = []
+        data.current = data.current + [entry("Old text", "直した訳")]
+        self.site.requests.clear()
+
+    def note(self, out: str) -> list[str]:
+        return [line for line in out.splitlines() if line.startswith("注意") and FUZZY in line]
+
+    def test_dropped_translation_is_reported(self):
+        [note] = self.note(self.fetch_ok())
+        for text in ("1 件", "Old text", "-fuzzy-blank.po", "直接直し"):
+            self.assertIn(text, note)
+        self.assertEqual((self.dir / FUZZY).read_bytes(), po())
+        self.assertNotIn((PROJECT, "waiting"), self.site.requests)
+
+    def test_restorable_by_git_is_not_reported(self):
+        self.init_git()
+        self.commit()
+        self.assertEqual(self.note(self.fetch_ok()), [])
+
+    def test_same_translation_on_translated_is_not_reported(self):
+        self.local(FUZZY, po(entry("Old text", "直した訳")))
+        self.assertEqual(self.note(self.fetch_ok()), [])
+
+    def test_unchanged_fuzzy_is_not_reported(self):
+        self.site.projects[PROJECT].fuzzy = list(DEFAULT_FUZZY)
+        self.assertEqual(self.note(self.fetch_ok()), [])
+
+    def test_translation_in_saved_waiting_is_not_reported(self):
+        self.site.projects[PROJECT].waiting = list(DEFAULT_FUZZY)
+        self.assertEqual(self.note(self.fetch_ok("--waiting")), [])
+
+    def test_translation_in_waiting_fetched_by_a_check_is_not_reported(self):
+        self.local(UNTRANSLATED, po(entry("Save changes", "変更を保存")))
+        self.site.projects[PROJECT].waiting = [*DEFAULT_FUZZY, entry("Save changes", "変更を保存")]
+        self.assertEqual(self.note(self.fetch_ok()), [])
+        self.assertIn((PROJECT, "waiting"), self.site.requests)
+
+    def test_forced_unreadable_fuzzy_is_reported_as_not_compared(self):
+        path = self.local(FUZZY, po() + BROKEN_TAILS["閉じ引用符の無い msgstr"].encode("utf-8"))
+        last = len(path.read_bytes().splitlines())
+        # 読めない -fuzzy.po は、Import 済みかも確かめられないので unimported にも当たる
+        [note] = self.note(self.fetch_ok("--force", "unsaved", "unimported"))
+        self.assertIn("比べていない", note)
+        self.assertIn(f"{last} 行目", note)
+
+
 class FuzzyOverlapTest(FetchTestCase):
     """fuzzy と翻訳済みの重なりは、(原文+訳)で比べる。"""
 
@@ -1611,7 +1664,12 @@ BROKEN_GLOSSARIES = {
     "閉じ引用符が無い": HEAD + 'block,ブロック,noun,"\ncustom,独自の訳,noun,\n',
     "離れた行の引用符で閉じる": HEAD + 'block,ブロック,noun,"\ncustom,独自の訳,noun,\nx,"y",noun,\n',
     "1 行に 2 語": HEAD + "block,ブロック,noun,,custom,独自の訳,noun,\n",
+    "見出しの前に空行があり、後に見出し": "\n" + HEAD + "custom,独自の訳,noun,\n",
+    "見出しの閉じ引用符が無い": '"' + HEAD + "custom,独自の訳,noun,\n",
+    "見出しの 4 列目が違う": "en,ja,pos,descriptionfoo\ncustom,独自の訳,noun,\n",
 }
+
+QUOTED_GLOSSARY = '"en","ja","pos","description"\n"block","ブロック","noun",""\n'.encode("utf-8")
 
 
 class BrokenGlossaryTest(FetchTestCase):
@@ -1659,6 +1717,31 @@ class BrokenGlossaryTest(FetchTestCase):
     def test_quoted_newline_and_comma_are_readable(self):
         body = (HEAD + 'block,ブロック,noun,"a, b\n""c"""\n').encode("utf-8")
         self.assertEqual(fetch_po.glossary_rows(body), [("block", "ブロック", "noun", 'a, b\n"c"')])
+
+    def test_quoted_local_csv_is_readable(self):
+        self.fetch_ok()
+        self.change_site()
+        self.local(GLOSSARY, QUOTED_GLOSSARY)
+        self.fetch_ok()
+
+    def test_quoted_site_csv_is_readable(self):
+        self.site.overrides[(PROJECT, "glossary")] = Response(
+            body=QUOTED_GLOSSARY, filename=f"{STEM}-glossary.csv")
+        self.fetch_ok()
+        self.assertEqual((self.dir / GLOSSARY).read_bytes(), QUOTED_GLOSSARY)
+        self.assertEqual(fetch_po.glossary_terms(QUOTED_GLOSSARY), ["block"])
+
+    def test_header_with_trailing_empty_columns_is_readable(self):
+        body = "en,ja,pos,description,,\nblock,ブロック,noun,,,\n".encode("utf-8")
+        self.assertEqual(fetch_po.glossary_rows(body), [("block", "ブロック", "noun", "")])
+
+    def test_html_with_quotes_is_not_a_glossary(self):
+        self.fetch_ok()
+        self.change_site()
+        for body in (b'<script>{"@context":"x","a":"b"}</script>', b'<a href="x">"a"b</a>\n'):
+            with self.subTest(body=body):
+                self.site.overrides[(PROJECT, "glossary")] = Response(body=body, filename=f"{STEM}-glossary.csv")
+                self.assertIn("CSV ではない内容が返った", self.assert_untouched(1))
 
     def test_valid_local_passes_outside_git(self):
         self.check_passes(commit=False)
