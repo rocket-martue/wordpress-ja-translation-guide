@@ -122,7 +122,7 @@ python ~/.claude/skills/wordpress-ja-translation-guide/scripts/fetch_po.py wp-pl
 
 バッチ処理は以下のループを繰り返す:
 
-1. **バッチを作る直前に必ず `--list` を取り直す**。インデックスは呼び出しごとに未翻訳エントリーへ 0 から振り直されるため、書き込むたびにズレる。複数バッチ分の JSON を事前にまとめて作らない
+1. **バッチを作る直前に必ず `--list` を取り直す**。インデックスは呼び出しごとに未翻訳エントリーへ 0 から振り直されるため、書き込むたびにズレる。複数バッチ分の JSON を事前にまとめて作らない。`--list` の `msgid` / `msgid_plural` は先頭 120 文字までで、切れたものには `…(全 N 文字)` が付く。印のあるものは `.po` で全文を読んでから訳し、JSON の `msgid` にも全文を入れる(切れたままだと照合できず、書き込まれない)
 2. 20件ずつ訳文を生成し、msgid 照合付きのオブジェクト形式 JSON(`{"0": {"msgid": "原文", "msgstr": "訳文"}}`)を作り、スクリプトを呼び出してファイルに書き込む。書き込めたかどうかはスクリプトの出力(件数・WARN / ERROR)で判断する
 3. スクリプトが返す「◯/◯件完了、残り◯件」と WARN / ERROR を確認する(msgid やプレースホルダーが一致しないエントリーは書き込まれない)
 4. **バッチ適用のたびに `validate_po.py --check-terminal` を実行し、ERROR が出たら次のバッチに進む前に修正する**(フルパスで呼ぶ。例: `~/.claude/skills/wordpress-ja-translation-guide/scripts/validate_po.py path/to/ja.po --check-terminal`。`--check-terminal` は文末の記号を原文と突き合わせる)

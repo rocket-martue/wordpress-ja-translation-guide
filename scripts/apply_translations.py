@@ -24,6 +24,11 @@
     # fuzzy を直す: 訳を空にした写し(x-fuzzy-blank.po)を同じディレクトリに作る
     python /path/to/apply_translations.py path/to/x-fuzzy.po --blank
 
+    --list の msgid / msgid_plural は先頭 120 文字まで。切れたものには、引用符の外に
+    …(全 N 文字) が付く。.po で全文を読んでから訳し、JSON の "msgid" にも全文を入れる
+    (切れたままだと照合できず、書き込まれない。旧形式は照合が無いので、途中までの原文で
+    訳しても書き込まれる)。
+
     JSON の値は2形式:
       推奨:   {"0": {"msgid": "Original text", "msgstr": "訳文"}}
               インデックス位置の msgid と照合し、ズレていれば msgid で
@@ -323,6 +328,16 @@ def _find_untranslated(lines: list[str]) -> list[_Entry]:
 # コマンド: --list
 # ---------------------------------------------------------------------------
 
+_PREVIEW_CHARS = 120
+
+
+def _preview(text: str) -> str:
+    """--list に出す原文。長いものは先頭だけにして、切れた印を引用符の外に付ける。"""
+    head = text[:_PREVIEW_CHARS].replace('\n', '\\n')
+    mark = f"…(全 {len(text)} 文字)" if len(text) > _PREVIEW_CHARS else ""
+    return f'"{head}"{mark}'
+
+
 def cmd_list(po_path: Path, start: int, count: int | None) -> int:
     try:
         lines = _read_lines(po_path)
@@ -362,12 +377,10 @@ def cmd_list(po_path: Path, start: int, count: int | None) -> int:
     for e in shown:
         plural_mark = " (plural)" if e.msgid_plural else ""
         loc_str = f"  ({e.location})" if e.location else ""
-        msgid_preview = e.msgid[:120].replace('\n', '\\n')
         print(f"[{e.index:3d}]{plural_mark}{loc_str}")
-        print(f"      msgid: \"{msgid_preview}\"")
+        print(f"      msgid: {_preview(e.msgid)}")
         if e.msgid_plural:
-            plural_preview = e.msgid_plural[:120].replace('\n', '\\n')
-            print(f"      msgid_plural: \"{plural_preview}\"")
+            print(f"      msgid_plural: {_preview(e.msgid_plural)}")
 
     return 0
 
@@ -803,7 +816,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # -h / --help はここで表示され SystemExit(0) になる(終了コード 0)
-    args = parser.parse_args(args_list)
+    # intermixed は、`ja.po --list t.json` の順でも Python 3.10 で TRANSLATIONS を受け取れる
+    args = parser.parse_intermixed_args(args_list)
     po_path = Path(args.po_file)
 
     if args.blank:

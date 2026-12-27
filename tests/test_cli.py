@@ -150,6 +150,16 @@ class ApplyTranslationsArgsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("同時に指定できません", r.stderr)
 
+    def test_list_after_translations_is_error(self):
+        r = run_script(APPLY, str(self.po), "translations.json", "--list")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("同時に指定できません", r.stderr)
+
+    def test_translations_after_start_reports_list_error(self):
+        r = run_script(APPLY, str(self.po), "--start", "2", "translations.json")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--list と一緒に指定してください", r.stderr)
+
     def test_missing_translations_is_error(self):
         r = run_script(APPLY, str(self.po))
         self.assertEqual(r.returncode, 2)
@@ -198,6 +208,40 @@ class ApplyTranslationsArgsTest(unittest.TestCase):
         r = run_script(APPLY, str(self.tmp_dir / "missing.po"), "--list")
         self.assertEqual(r.returncode, 2)
         self.assertIn("[ERROR]", r.stderr)
+
+
+class ApplyTranslationsListPreviewTest(unittest.TestCase):
+    """--list は、120 文字で切った原文に、切れた印を付ける (Issue #50)。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.po = Path(tmp.name) / "ja.po"
+
+    def listed(self, entries: str) -> list[str]:
+        self.po.write_text(SAMPLE_PO.split("\n#:")[0] + "\n" + entries, encoding="utf-8")
+        r = run_script(APPLY, str(self.po), "--list")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [line.strip() for line in r.stdout.splitlines() if line.strip().startswith("msgid")]
+
+    def test_120_chars_has_no_mark(self):
+        text = "a" * 120
+        self.assertEqual(self.listed(f'msgid "{text}"\nmsgstr ""\n'), [f'msgid: "{text}"'])
+
+    def test_121_chars_has_mark(self):
+        self.assertEqual(
+            self.listed(f'msgid "{"a" * 121}"\nmsgstr ""\n'),
+            [f'msgid: "{"a" * 120}"…(全 121 文字)'])
+
+    def test_only_long_plural_has_mark(self):
+        entries = f'msgid "%d item"\nmsgid_plural "{"b" * 130}"\nmsgstr[0] ""\n'
+        self.assertEqual(
+            self.listed(entries),
+            ['msgid: "%d item"', f'msgid_plural: "{"b" * 120}"…(全 130 文字)'])
+
+    def test_length_is_counted_before_newline_escape(self):
+        entries = f'msgid "\\n{"a" * 120}"\nmsgstr ""\n'
+        self.assertEqual(self.listed(entries), [f'msgid: "\\n{"a" * 119}"…(全 121 文字)'])
 
 
 BLANK_HEADER = '''msgid ""
